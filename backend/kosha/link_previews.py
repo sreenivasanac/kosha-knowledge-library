@@ -37,6 +37,8 @@ def _on(domain: str | None, sites: tuple[str, ...]) -> bool:
 
 def preview(url: str, domain: str | None, client: httpx.Client) -> dict:
     """`{title, description, image}` of one page; empty when it cannot be read. Never raises."""
+    if url.startswith("http://"):  # old links are often written without the s; plain http is never fetched
+        url = "https://" + url[len("http://"):]
     if _on(domain, YOUTUBE_DOMAINS):
         try:
             response = client.get(YOUTUBE_OEMBED + quote(url, safe=""))

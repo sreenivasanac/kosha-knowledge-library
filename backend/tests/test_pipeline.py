@@ -531,8 +531,11 @@ def test_page_fetch_rules():
         assert not add_item_module.public_https(private), private
     assert add_item_module.fetch_page_meta("https://127.0.0.1:8000/api/health") == {}
     page = '<html><head><title>Plain &amp; simple</title><meta content="About pgvector" name="description"><meta property="og:title" content="OG title"></head>'
-    assert add_item_module._meta(page, "og:title") == "OG title" and add_item_module._meta(page, "description") == "About pgvector"
-    assert add_item_module._first(r"<title[^>]*>(.*?)</title>", page) == "Plain & simple"
+    assert add_item_module.page_meta(page, "https://example.com/a") == {"title": "OG title", "description": "About pgvector", "image": None}
+    # an attribute-first tag before the wanted one must not leak into it; a bot check's title is no title
+    page = '<head><meta content="ie=edge" http-equiv="x-ua-compatible"/><title>Plain &amp; simple</title><meta property="og:image" content="/a.png"></head>'
+    assert add_item_module.page_meta(page, "https://example.com/a") == {"title": "Plain & simple", "description": None, "image": "https://example.com/a.png"}
+    assert add_item_module.page_meta("<title>Client Challenge</title>", "https://example.com/") == {}
 
 
 def rpc(client, method, params=None, **headers):

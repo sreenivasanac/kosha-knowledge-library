@@ -6,10 +6,9 @@ hand so every hop is checked, a size cap and a timeout. Any public host is
 allowed here, so each hop must also resolve to a public address.
 """
 import hashlib
-import html
 import ipaddress
-import re
 import socket
+from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -27,6 +26,9 @@ PAGE_MAX_BYTES = 1024 * 1024  # the <head> is all that is read
 PAGE_TIMEOUT_S = 15
 TEXT_MAX_CHARS = 500  # of a title or description
 IMAGE_URL_MAX_CHARS = 2000
+# What a bot check or an error page calls itself (lower case, matched at the start): not the page's title.
+BLOCKED_TITLES = ("client challenge", "just a moment", "attention required", "access denied", "403 forbidden",
+                  "404", "page not found", "not found", "are you a robot", "security check", "before you continue")
 SOURCE = "web"
 
 
@@ -67,14 +69,7 @@ def fetch_page_meta(url: str, client: httpx.Client | None = None) -> dict:
                     if len(body) >= PAGE_MAX_BYTES:
                         break
             page = body[:PAGE_MAX_BYTES].decode(response.encoding or "utf-8", errors="replace")
-            try:  # the address is taken whole (a signed one is long); one that cannot be parsed is dropped
-                image = urljoin(url, _meta(page, "og:image", IMAGE_URL_MAX_CHARS) or "")
-                image = image if image != url and urlparse(image).scheme == "https" else None
-            except ValueError:
-                image = None
-            return {"title": _meta(page, "og:title") or _first(r"<title[^>]*>(.*?)</title>", page),
-                    "description": _meta(page, "og:description") or _meta(page, "description"),
-                    "image": image}
+            return page_meta(page, url)
         return {}
     except (httpx.HTTPError, OSError):
         return {}
@@ -83,16 +78,54 @@ def fetch_page_meta(url: str, client: httpx.Client | None = None) -> dict:
             client.close()
 
 
-def _first(pattern: str, page: str, max_chars: int = TEXT_MAX_CHARS) -> str | None:
-    match = re.search(pattern, page, re.I | re.S)
-    return " ".join(html.unescape(match.group(1)).split())[:max_chars] or None if match else None
+class _Head(HTMLParser):
+    """Collects <title> and the <meta property|name=… content=…> tags of a page."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.meta: dict[str, str] = {}
+        self.title, self._in_title = "", False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "title":
+            self._in_title = not self.title
+        elif tag == "meta":
+            found = dict(attrs)
+            name, content = (found.get("property") or found.get("name") or "").lower(), found.get("content")
+            if name and content:
+                self.meta.setdefault(name, content)  # the first of a kind wins
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
 
 
-def _meta(page: str, name: str, max_chars: int = TEXT_MAX_CHARS) -> str | None:
-    """content of <meta property|name="…">, with the attributes in either order."""
-    key = re.escape(name)
-    return (_first(rf'<meta[^>]+(?:property|name)=["\']{key}["\'][^>]*content=["\'](.*?)["\']', page, max_chars)
-            or _first(rf'<meta[^>]+content=["\'](.*?)["\'][^>]*(?:property|name)=["\']{key}["\']', page, max_chars))
+def _clean(value: str | None, max_chars: int = TEXT_MAX_CHARS) -> str | None:
+    return " ".join((value or "").split())[:max_chars] or None
+
+
+def page_meta(page: str, url: str) -> dict:
+    """`{title, description, image}` from a page's HTML. A title that is only
+    a bot check's notice counts as none."""
+    head = _Head()
+    try:
+        head.feed(page)
+    except Exception:  # broken markup: keep what was read up to there
+        pass
+    title = _clean(head.meta.get("og:title")) or _clean(head.title)
+    if title and title.lower().startswith(BLOCKED_TITLES):
+        return {}
+    try:  # the address is taken whole (a signed one is long); one that cannot be parsed is dropped
+        image = urljoin(url, _clean(head.meta.get("og:image"), IMAGE_URL_MAX_CHARS) or "")
+        image = image if image != url and urlparse(image).scheme == "https" else None
+    except ValueError:
+        image = None
+    return {"title": title, "description": _clean(head.meta.get("og:description")) or _clean(head.meta.get("description")),
+            "image": image}
 
 
 def add_item(session: Session, user_id: int, url: str | None = None, text: str | None = None,
