@@ -401,6 +401,13 @@ export interface PublicConfig {
 /** What a server without the endpoint is taken to be: one account made from `.env`, sign-in only. */
 export const LEGACY_CONFIG: PublicConfig = { app_name: 'Kosha', version: '', has_users: true, signups: 'closed', landing: false, demo: null, demo_url: null, links: {} };
 export const publicConfigQuery = { queryKey: ['public-config'], queryFn: () => api<PublicConfig>('/api/public-config').catch(() => LEGACY_CONFIG), staleTime: 60_000 };
+/**
+ * Ask the server again and wait for the answer, also when no screen is showing it. The route guards read
+ * this from the cache (`ensureQueryData`), which hands back an invalidated answer as it is: after the first
+ * account was created on a page that does not watch the config, "no accounts yet" stayed cached, and the
+ * end of the setup guide sent the new admin back to "Create the admin account".
+ */
+export const refreshPublicConfig = () => queryClient.fetchQuery({ ...publicConfigQuery, staleTime: 0 });
 
 export const useSavedViews = () => {
   const enabled = useCapabilities().savedViews;
