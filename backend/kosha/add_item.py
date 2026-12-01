@@ -28,7 +28,8 @@ TEXT_MAX_CHARS = 500  # of a title or description
 IMAGE_URL_MAX_CHARS = 2000
 # What a bot check or an error page calls itself (lower case, matched at the start): not the page's title.
 BLOCKED_TITLES = ("client challenge", "just a moment", "attention required", "access denied", "403 forbidden",
-                  "404", "page not found", "not found", "are you a robot", "security check", "before you continue")
+                  "404", "page not found", "not found", "are you a robot", "security check", "before you continue",
+                  "sign in", "log in", "login", "redirecting")
 SOURCE = "web"
 
 
