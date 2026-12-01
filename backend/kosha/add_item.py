@@ -35,12 +35,12 @@ SOURCE = "web"
 def public_https(url: str) -> bool:
     """https, and a host that resolves only to public addresses (no loopback,
     private, link-local or reserved ranges)."""
-    parsed = urlparse(url)
-    if parsed.scheme != "https" or not parsed.hostname:
-        return False
-    try:
+    try:  # ValueError: an address that cannot be parsed (a port out of range, unmatched brackets)
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or not parsed.hostname:
+            return False
         infos = socket.getaddrinfo(parsed.hostname, parsed.port or 443, proto=socket.IPPROTO_TCP)
-    except OSError:
+    except (OSError, ValueError):
         return False
     # ponytail: checked at lookup time, and httpx resolves again when it connects; a
     # host that flips its DNS between the two gets through. Pin the address if this

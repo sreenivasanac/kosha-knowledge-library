@@ -527,6 +527,7 @@ def test_jev_check_route(client, lib, fake):
 # --- add_item and MCP -------------------------------------------------------
 def test_page_fetch_rules():
     assert not add_item_module.public_https("http://example.com/")  # https only
+    assert not add_item_module.public_https("https://example.com:99999/a")  # a port that cannot be: refused, not raised
     for private in ("https://127.0.0.1/", "https://localhost/", "https://10.0.0.5/x", "https://169.254.169.254/latest", "https://[::1]/"):
         assert not add_item_module.public_https(private), private
     assert add_item_module.fetch_page_meta("https://127.0.0.1:8000/api/health") == {}
