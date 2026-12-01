@@ -81,7 +81,7 @@ KEYS: dict[str, Key] = {
     "type": Key("enum", "content type", "type:video", CONTENT_TYPES),
     "has": Key("enum", "a part is present", "has:link",
                ("image", "video", "audio", "article", "document", "link", "quote", "note", "summary",
-                "transcript", "image-text", "media", "code")),
+                "transcript", "image-text", "media", "code", "translation")),
     "lang": Key("str", "language code", "lang:en"),
     "len": Key("int", "characters of body", "len:>1000"),
     "duration": Key("duration", "longest video or audio", "duration:<5m"),
@@ -889,6 +889,7 @@ class _Compiler:
             "image-text": lambda: media(or_(ItemMedia.alt_text.is_not(None), and_(
                 ItemMedia.extract_text.is_not(None), ItemMedia.extract_kind.is_distinct_from("transcript")))),
             "media": media,
+            "translation": lambda: Item.body_en.is_not(None),
             "code": lambda: or_(exists().where(ItemLink.item_id == Item.id, ItemLink.domain.in_(CODE_DOMAINS)),
                                 Item.search_text.op("~")(CODE_TEXT_REGEX)),
         }[v]()

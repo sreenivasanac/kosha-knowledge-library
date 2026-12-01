@@ -46,6 +46,7 @@ class MediaOut(BaseModel):
     variants: list[dict[str, Any]] | None
     extract_status: str
     extract_kind: str | None
+    extract_summary: str | None = None  # what a recording is about, beside its transcript
     extract_text: str | None = None  # item detail only
 
 
@@ -107,6 +108,8 @@ class ItemOut(BaseModel):
     captured_at: datetime
     content_types: list[str]
     lang: str | None
+    body_en: str | None = None  # the body in English, for an item in another language
+    translation_source: str | None = None  # "x" (X's own translation) or the model that wrote it
     likes: int | None
     reposts: int | None
     replies: int | None

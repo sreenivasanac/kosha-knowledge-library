@@ -19,6 +19,7 @@ def media_dict(m: ItemMedia, with_extract: bool = False) -> dict:
         "mime_type": m.mime_type, "width": m.width, "height": m.height,
         "duration_ms": m.duration_ms, "alt_text": m.alt_text, "variants": m.variants,
         "extract_status": m.extract_status, "extract_kind": m.extract_kind,
+        "extract_summary": m.extract_summary,
         "extract_text": m.extract_text if with_extract else None,
     }
 
@@ -114,6 +115,7 @@ def serialize_items(session: Session, user_id: int, items: list[Item], nest_quot
             "saved_at_approximate": i.saved_at is None and i.saved_at_est is not None,
             "saved_order": i.saved_order, "captured_at": i.captured_at,
             "content_types": i.content_types or [], "lang": i.lang,
+            "body_en": i.body_en, "translation_source": i.translation_source if i.body_en else None,
             "likes": i.likes, "reposts": i.reposts, "replies": i.replies, "views": i.views,
             "duration_s": i.duration_s, "starred": i.starred, "note": i.note,
             "read": i.read_at is not None, "read_at": i.read_at,

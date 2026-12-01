@@ -48,6 +48,12 @@ def _clean(_schema):
     keys.invalidate()  # the stored API keys went with the tables
 
 
+@pytest.fixture(autouse=True)
+def _no_background_enrich(monkeypatch):
+    """A capture must not start the link-preview and translation worker (network, and a thread that outlives the test)."""
+    monkeypatch.setattr("kosha.enrich.auto", lambda user_id, item_ids: None)
+
+
 @pytest.fixture
 def session():
     with SessionLocal() as s:

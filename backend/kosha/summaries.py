@@ -16,6 +16,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from kosha import jev, llm
+from kosha.ingest import content_hash_of
 from kosha.models import Item, ItemLink, ItemMedia
 from kosha.prefs import load_settings
 from kosha.search.index import reindex
@@ -29,7 +30,8 @@ RULE_METHODS = (METHOD_OWN_TEXT, METHOD_RULE)  # summaries this module may overw
 MEDIA_LEAD_BELOW_CHARS = 200
 MEDIA_LEAD_MAX_CHARS = 300
 MEDIA_LEADS_MAX = 2  # extracts quoted per item
-EXTRACT_LABELS = {"transcript": "Transcript", "description": "Image", "ocr": "Image text"}
+EXTRACT_LABELS = {"transcript": "Transcript", "description": "Image", "ocr": "Image text", "summary": "Video"}
+LINK_LEAD_MAX_CHARS = 300  # of one link preview ("title — description") quoted in a short item's summary
 # The LLM recipe (SEARCH_DESIGN.md D.8).
 LLM_BATCH_ITEMS = 10
 LLM_INPUT_MAX_CHARS = 6000
@@ -50,17 +52,21 @@ def item_text(title: str | None, body: str | None) -> str:
     return body if not title or body.startswith(title) else f"{title}\n{body}".strip()
 
 
-def rule_summary(item: Item, domains: list[str], extracts: list[tuple[str, str]] = ()) -> tuple[str | None, str | None]:
+def rule_summary(item: Item, domains: list[str], extracts: list[tuple[str, str]] = (), previews: list[str] = ()) -> tuple[str | None, str | None]:
     """(summary, method) for one item; (None, None) when it has neither text
-    nor a media extract. `extracts` are (kind, text) of the item's media."""
-    text = item_text(item.title, item.body)
+    nor a media extract. The body is read in English when a translation is
+    held. `extracts` are (kind, gist) of the item's media and `previews` the
+    "title — description" of its links: both are added to an item with little
+    text of its own."""
+    body = (item.body_en or item.body or "").strip()
+    text = item_text(item.title, body)
     if len(text) <= OWN_TEXT_MAX_CHARS:
-        if extracts and len(text) < MEDIA_LEAD_BELOW_CHARS:
+        if (extracts or previews) and len(text) < MEDIA_LEAD_BELOW_CHARS:
             leads = [f"{EXTRACT_LABELS.get(kind, 'Media')}: {' '.join(extract.split())[:MEDIA_LEAD_MAX_CHARS].rstrip()}"
                      for kind, extract in extracts[:MEDIA_LEADS_MAX]]
+            leads += [f"Link: {preview[:LINK_LEAD_MAX_CHARS].rstrip()}" for preview in previews[:MEDIA_LEADS_MAX]]
             return "\n".join(p for p in (text, *leads) if p), METHOD_RULE
         return (text, METHOD_OWN_TEXT) if text else (None, None)
-    body = (item.body or "").strip()
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", body) if s.strip()]
     lead = " ".join(sentences[:RULE_SENTENCES])[:RULE_LEAD_MAX_CHARS].rstrip()
     author = " ".join(p for p in (item.author_name, f"@{item.author_handle}" if item.author_handle else None) if p)
@@ -112,20 +118,25 @@ def summarize(session: Session, user_id: int, item_ids: list[int] | None = None)
     counts = {"own_text": 0, "rule": 0, "no_text": 0, "changed": 0}
     scope = (Item.id.in_(item_ids),) if item_ids is not None else ()
     domains: dict[int, list[str]] = {}
-    for item_id, domain in session.execute(
-            select(ItemLink.item_id, ItemLink.domain).join(Item, Item.id == ItemLink.item_id)
-            .where(Item.user_id == user_id, ItemLink.domain.is_not(None), *scope).order_by(ItemLink.position)):
-        if domain not in domains.setdefault(item_id, []):
+    previews: dict[int, list[str]] = {}
+    for item_id, domain, title, description in session.execute(
+            select(ItemLink.item_id, ItemLink.domain, ItemLink.title, ItemLink.description).join(Item, Item.id == ItemLink.item_id)
+            .where(Item.user_id == user_id, *scope).order_by(ItemLink.position)):
+        if domain and domain not in domains.setdefault(item_id, []):
             domains[item_id].append(domain)
+        if title:
+            previews.setdefault(item_id, []).append(" — ".join(" ".join(p.split()) for p in (title, description) if p))
     extracts: dict[int, list[tuple[str, str]]] = {}
-    for item_id, kind, extract in session.execute(
-            select(ItemMedia.item_id, ItemMedia.extract_kind, ItemMedia.extract_text).join(Item, Item.id == ItemMedia.item_id)
+    # A file's gist: the summary written beside a transcript, else its text (a description, or a bare transcript).
+    for item_id, kind, extract, summary in session.execute(
+            select(ItemMedia.item_id, ItemMedia.extract_kind, ItemMedia.extract_text, ItemMedia.extract_summary)
+            .join(Item, Item.id == ItemMedia.item_id)
             .where(Item.user_id == user_id, ItemMedia.extract_text.is_not(None), *scope).order_by(ItemMedia.position)):
-        extracts.setdefault(item_id, []).append((kind, extract))
+        extracts.setdefault(item_id, []).append(("summary", summary) if summary else (kind, extract))
     changed: list[int] = []
     for item in session.scalars(select(Item).where(
             Item.user_id == user_id, or_(Item.summary_method.is_(None), Item.summary_method.in_(RULE_METHODS)), *scope)):
-        summary, method = rule_summary(item, domains.get(item.id, []), extracts.get(item.id, ()))
+        summary, method = rule_summary(item, domains.get(item.id, []), extracts.get(item.id, ()), previews.get(item.id, ()))
         counts[method or "no_text"] += 1
         if (summary, method) != (item.summary, item.summary_method):
             item.summary, item.summary_method = summary, method
@@ -135,3 +146,15 @@ def summarize(session: Session, user_id: int, item_ids: list[int] | None = None)
     reindex(session, changed)  # the summary is part of the text-search vector
     session.commit()
     return counts
+
+
+def refresh_items(session: Session, user_id: int, item_ids: list[int]) -> None:
+    """After an item's media text, translation or link preview changed:
+    content hash, rule summary and search columns. Commits."""
+    if not item_ids:
+        return
+    for item in session.scalars(select(Item).where(Item.user_id == user_id, Item.id.in_(item_ids))):
+        item.content_hash = content_hash_of(session, item)
+    summarize(session, user_id, item_ids)
+    reindex(session, item_ids)
+    session.commit()

@@ -26,6 +26,7 @@ from kosha.db import lock_spend
 from kosha.keys import get_key
 from kosha.models import JevAnswer, JevQuestion, LabelRun, SpendLedger
 from kosha.prefs import load_settings
+from kosha.search.text_sql import link_texts, media_gists
 
 # --- Tunables ---------------------------------------------------------------
 JEV_TEXT_CHARS = 2000  # about 500 tokens; longer adds nothing (measured)
@@ -43,17 +44,20 @@ USEFULNESS_LEVELS = (
     "Directly addresses the need: a how-to, a tool or a worked example.",
 )
 
-# What Jev reads: title, body, quoted post, link titles and media extracts.
-TEXT_SQL = text("""
+# What Jev reads: title, body (in English when a translation is held; a short original is
+# kept beside it), quoted post, then what the media says, then the links. The media comes
+# before the links so that it is still there after the cut at :max.
+ORIGINAL_BESIDE_TRANSLATION_MAX_CHARS = 300
+TEXT_SQL = text(f"""
 SELECT i.id, left(concat_ws(E'\\n',
     CASE WHEN i.body IS NULL OR position(i.title in i.body) <> 1 THEN i.title END,
-    i.body,
+    coalesce(i.body_en, i.body),
+    CASE WHEN i.body_en IS NOT NULL AND char_length(i.body) <= {ORIGINAL_BESIDE_TRANSLATION_MAX_CHARS} THEN i.body END,
     (SELECT string_agg(concat_ws(' ', q.title, left(q.body, :max)), E'\\n')
        FROM item_relations r JOIN items q ON q.id = r.to_item_id
       WHERE r.from_item_id = i.id AND r.relation = 'quotes'),
-    (SELECT string_agg(l.title, E'\\n' ORDER BY l.position) FROM item_links l WHERE l.item_id = i.id),
-    (SELECT string_agg(concat_ws(' ', m.alt_text, left(m.extract_text, :max)), E'\\n' ORDER BY m.position)
-       FROM item_media m WHERE m.item_id = i.id)), :max) AS text
+    {media_gists()},
+    {link_texts()}), :max) AS text
 FROM items i
 WHERE i.user_id = :user_id AND i.id = ANY(:ids)
 """)

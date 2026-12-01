@@ -105,11 +105,21 @@ DEFAULT_SETTINGS: dict = {
     # default follows docs/experiments/ask_eval_2026-11-21.md.
     "llm_small_model": "openai/gpt-6-luna",  # summaries, image descriptions ($0.10 / $0.50 per 1M tokens)
     "llm_ask_model": "openai/gpt-6.1-terra",  # Ask ($1 / $5 per 1M tokens)
+    # Watches a short video that has nothing spoken (kosha.media_text._watch); "" turns it off, and it is
+    # skipped while its provider has no key ($0.25 / $1.50 per 1M tokens, read 1 Dec 2026).
+    "llm_video_model": "gemini/gemini-3.1-flash-lite",
     # Speech to text. "auto": DeepInfra Whisper large-v3-turbo ($0.0002 a minute) when a
     # transcription key is set, else OpenAI ($0.0045 a minute); see kosha.llm.stt_model.
     "stt_model": "auto",
     # Queue the media of newly captured items for media text without being asked (kosha.media_text.auto_queue).
     "media_text_auto": False,
+    # For newly captured items (kosha.enrich): read the title of linked pages (free), and
+    # translate posts in another language to English (the small model, under the LLM cap).
+    "link_previews_auto": True,
+    "translate_auto": True,
+    # Languages (ISO 639-1 codes) whose posts are shown in the original first; every other
+    # non-English post is shown in its English translation first. Either way both can be read.
+    "original_languages": ["ta"],
     "llm_monthly_cap_usd": 5.0,  # all LLM and speech-to-text calls in a calendar month
     "voyage_monthly_cap_usd": 5.0,  # embeddings and Voyage reranking in a calendar month
 }

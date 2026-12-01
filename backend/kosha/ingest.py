@@ -41,10 +41,22 @@ class Counts:
     new_ids: list[int] = field(default_factory=list)  # the saved items this batch created
 
 
-def compute_content_hash(title: str | None, body: str | None, extracts: list[str]) -> str:
+def compute_content_hash(title: str | None, body: str | None, extracts: list[str], extras: list[str] = ()) -> str:
     """Changes when the text or any media extract changes, so embeddings,
-    summaries and cached Jev answers know to refresh."""
-    return hashlib.sha256("\x1f".join([title or "", body or "", *extracts]).encode()).hexdigest()
+    summaries and cached Jev answers know to refresh. `extras` are the later
+    additions (a translation, media summaries, fetched link previews): an
+    item with none keeps the hash it had before they existed."""
+    return hashlib.sha256("\x1f".join([title or "", body or "", *extracts, *extras]).encode()).hexdigest()
+
+
+def content_hash_of(session: Session, item: Item) -> str:
+    """The item's content hash from what is held now."""
+    media = session.execute(select(ItemMedia.extract_text, ItemMedia.extract_summary).where(
+        ItemMedia.item_id == item.id, ItemMedia.extract_text.is_not(None)).order_by(ItemMedia.position)).all()
+    previews = session.execute(select(ItemLink.title, ItemLink.description).where(
+        ItemLink.item_id == item.id, ItemLink.fetched_at.is_not(None)).order_by(ItemLink.position)).all()
+    extras = [item.body_en, *(m.extract_summary for m in media), *(f"{t or ''}: {d or ''}" for t, d in previews if t or d)]
+    return compute_content_hash(item.title, item.body, [m.extract_text for m in media], [e for e in extras if e])
 
 
 def _set(obj: Any, name: str, value: Any) -> bool:
@@ -180,9 +192,7 @@ def upsert_result(session: Session, user_id: int, result: ParseResult) -> Counts
             changed = _merge_fields(item, parsed)
             session.flush()
             changed |= _merge_children(session, item, parsed, collections)
-            extracts = list(session.scalars(select(ItemMedia.extract_text).where(
-                ItemMedia.item_id == item.id, ItemMedia.extract_text.is_not(None)).order_by(ItemMedia.position)))
-            item.content_hash = compute_content_hash(item.title, item.body, extracts)
+            item.content_hash = content_hash_of(session, item)
             touched.append(item.id)
             if parsed.is_saved:  # context items (quoted posts, parents) are not counted
                 if is_new:
@@ -233,8 +243,9 @@ def ingest_envelope(session: Session, user_id: int, envelope: dict) -> Capture:
     capture.parsed_at = datetime.now(UTC)
     capture.items_new, capture.items_updated, capture.items_unchanged = counts.new, counts.updated, counts.unchanged
     if counts.new_ids:
-        from kosha import media_text  # here: media_text imports this module
+        from kosha import enrich, media_text  # here: both import this module
 
+        enrich.auto(user_id, counts.new_ids)
         media_text.auto_queue(session, user_id, counts.new_ids)
     return capture
 

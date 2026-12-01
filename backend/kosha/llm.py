@@ -83,6 +83,15 @@ def _api_key(model: str, speech: bool = False) -> str | None:
     raise NoKeyError(f"{model}: {NO_KEY} for {provider} (add it in the admin settings or the environment)")
 
 
+def has_key(model: str) -> bool:
+    """Whether a chat call to `model` could be sent."""
+    try:
+        _api_key(model)
+    except NoKeyError:
+        return False
+    return True
+
+
 def stt_model(session: Session, user_id: int) -> str:
     """The speech-to-text model for this user: their own `stt_model` setting
     when they saved one; else the instance's transcription model (admin

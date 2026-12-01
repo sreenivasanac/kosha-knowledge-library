@@ -2,7 +2,7 @@
 import { Archive, ArchiveRestore, BookOpen, Bot, ExternalLink, Eye, FileText, Heart, MessageCircle, Play, Repeat2, Star, StickyNote, Tag, Trash2 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { focusItem, runAction } from './actions';
-import { useIsDemo, type Author, type Item, type ItemTag, type Link, type Media } from './api';
+import { useIsDemo, useOriginalLanguages, type Author, type Item, type ItemTag, type Link, type Media } from './api';
 import { deleteForever } from './ArchiveTools';
 import { CLAMP_CHARS, CLAMP_LINES, DEMO_UNAVAILABLE, DOUBTFUL_BELOW, MEDIA_MAX_HEIGHT, type View } from './constants';
 import { decodeEntities } from './edits';
@@ -10,6 +10,7 @@ import { count, displayUrl, duration, fullDate, shortDate } from './format';
 import { goQuery, setSearch } from './nav';
 import { quoteValue } from './query';
 import { getState, openOverlay, setState, useStore } from './store';
+import { languageName, shownText } from './text';
 import { useHint } from './ui';
 
 const SOURCE_GLYPH: Record<string, string> = { x: '𝕏', linkedin: 'in', youtube: 'YT', chrome: 'Ch', instagram: 'IG', gmail: 'M', web: 'W' };
@@ -40,9 +41,9 @@ export function Avatar({ author, size = 40 }: { author: Author; size?: number })
 const TEXT_PARTS = /(https?:\/\/[^\s]+|@\w{1,15})/g;
 
 /** Post text with line breaks kept, links shown as their real domain, and @handles that filter. */
-export function RichText({ item }: { item: Item }) {
+export function RichText({ item, text = item.body ?? '' }: { item: Item; text?: string }) {
   let shortLinks = 0;
-  const parts = (item.body ?? '').split(TEXT_PARTS).map((part, i) => {
+  const parts = text.split(TEXT_PARTS).map((part, i) => {
     if (part.startsWith('@')) {
       return (
         <button key={i} className="text-accent hover:underline" title={`Show items from ${part}`} onClick={() => goQuery(`from:${part.slice(1)}`)}>
@@ -76,7 +77,10 @@ function Body({ item, clamp, className = '' }: { item: Item; clamp: number | nul
   const [open, setOpen] = useState(false);
   const [long, setLong] = useState(false);
   const text = useRef<HTMLDivElement>(null);
-  const body = item.body ?? '';
+  // The reader's own switch between the original and the translation, for this item only.
+  const [flipped, setFlipped] = useState(false);
+  const shown = shownText(item, useOriginalLanguages(), flipped);
+  const body = shown.text;
   // Measured, not guessed from the character count: short lines and wide ones clamp alike.
   useLayoutEffect(() => {
     const el = text.current;
@@ -92,12 +96,21 @@ function Body({ item, clamp, className = '' }: { item: Item; clamp: number | nul
   return (
     <div className={className}>
       <div ref={text} className="whitespace-pre-wrap break-words leading-normal" style={clamp != null && !open ? { display: '-webkit-box', WebkitLineClamp: clamp, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : undefined}>
-        <RichText item={item} />
+        <RichText item={item} text={body} />
       </div>
       {long && (
         <button className="mt-0.5 text-sm font-medium text-accent hover:underline" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? 'less' : 'more'}
         </button>
+      )}
+      {shown.canSwitch && (
+        <p className="mt-0.5 text-xs text-ink-3">
+          {shown.translated ? `Translated from ${languageName(item.lang)}${item.translation_source === 'x' ? ' by X' : ''}` : `Original (${languageName(item.lang)})`}
+          {' · '}
+          <button className="text-accent hover:underline" onClick={() => setFlipped(!flipped)}>
+            {shown.translated ? 'Show original' : 'Show translation'}
+          </button>
+        </p>
       )}
     </div>
   );
@@ -219,9 +232,10 @@ function Cover({ item }: { item: Item }) {
 }
 
 export function LinkPreview({ link }: { link: Link }) {
+  const [broken, setBroken] = useState(false);
   return (
     <a href={link.url} target="_blank" rel="noopener noreferrer" className="flex overflow-hidden rounded-lg border border-line hover:border-ink-3">
-      {link.image_url && <img src={link.image_url} alt="" loading="lazy" className="h-24 w-32 shrink-0 bg-sunken object-cover" />}
+      {link.image_url && !broken && <img src={link.image_url} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setBroken(true)} className="h-24 w-32 shrink-0 bg-sunken object-cover max-sm:w-20" />}
       <span className="min-w-0 px-3 py-2">
         <span className="block truncate text-sm font-medium">{link.title ?? displayUrl(link.url)}</span>
         {link.description && <span className="line-clamp-2 text-sm text-ink-2">{link.description}</span>}
@@ -464,6 +478,8 @@ export function ItemCard({ item, view }: { item: Item; view: View }) {
   const shell = `group relative bg-surface ${focused ? 'focused' : ''} ${selected ? 'bg-accent-soft/50!' : ''}`;
   const root = { 'data-focus-id': item.id, 'data-focused': focused, onClick: openFromClick(item), 'aria-current': focused || undefined } as const;
   const preview = previewOf(item);
+  // The compact row and the grid card show the default version only; the list card and the reader can switch.
+  const shown = shownText(item, useOriginalLanguages());
 
   if (view === 'compact')
     return (
@@ -474,7 +490,7 @@ export function ItemCard({ item, view }: { item: Item; view: View }) {
         <span className="min-w-0 flex-1 truncate text-ink-2">
           {item.title && <span className="font-medium text-ink">{item.title} </span>}
           {/* Only the snippet is escaped HTML with match marks; the body is plain text and shown as written. */}
-          {(item.snippet != null ? decode(item.snippet.replace(/<\/?(?:mark|b|em)>/g, '')) : (item.body ?? '')).replace(/\s+/g, ' ')}
+          {(item.snippet != null ? decode(item.snippet.replace(/<\/?(?:mark|b|em)>/g, '')) : shown.text).replace(/\s+/g, ' ')}
         </span>
         <span className="flex max-w-[30%] shrink-0 items-center gap-1 overflow-hidden max-sm:hidden">
           {item.tags.slice(0, 2).map((t) => (
@@ -512,7 +528,8 @@ export function ItemCard({ item, view }: { item: Item; view: View }) {
         {item.author.headline && <p className="-mt-1 truncate text-sm text-ink-3">{item.author.headline}</p>}
         <Cover item={item} />
         {item.title && <h3 className="line-clamp-2 font-semibold leading-snug">{item.title}</h3>}
-        {item.unavailable_reason ? <p className="text-sm text-ink-2">{item.unavailable_reason}</p> : <p className={`whitespace-pre-wrap break-words text-[0.933rem] leading-relaxed ${item.media.length ? 'line-clamp-4' : 'line-clamp-[9]'}`}>{item.body}</p>}
+        {item.unavailable_reason ? <p className="text-sm text-ink-2">{item.unavailable_reason}</p> : <p className={`whitespace-pre-wrap break-words text-[0.933rem] leading-relaxed ${item.media.length ? 'line-clamp-4' : 'line-clamp-[9]'}`}>{shown.text}</p>}
+        {shown.translated && <p className="-mt-1 text-xs text-ink-3">Translated from {languageName(item.lang)}</p>}
         {item.quoted && (
           <p className="truncate rounded-md border border-line px-2 py-1 text-sm text-ink-2">
             Quotes @{item.quoted.author.handle}: {item.quoted.body}
@@ -555,7 +572,7 @@ export function ItemCard({ item, view }: { item: Item; view: View }) {
         {item.snippet && (item.body ?? '').length > CLAMP_CHARS && <Snippet text={item.snippet} />}
         <MediaBlock media={item.media} origin={item} />
         <Quote item={item} />
-        {preview && <LinkPreview link={preview} />}
+        {preview && <LinkPreview key={preview.url} link={preview} />}
         <TagRow tags={item.tags} />
         <div className="flex items-center gap-3">
           <SourceIcon source={item.source} />
@@ -583,10 +600,10 @@ export function ItemFull({ item }: { item: Item }) {
         </div>
       </div>
       {item.title && <h2 className="text-xl font-semibold leading-snug">{item.title}</h2>}
-      {item.unavailable_reason ? <p className="text-ink-2">{item.unavailable_reason}</p> : <Body item={item} clamp={null} className="text-[1.067rem]" />}
+      {item.unavailable_reason ? <p className="text-ink-2">{item.unavailable_reason}</p> : <Body key={item.id} item={item} clamp={null} className="text-[1.067rem]" />}
       <MediaBlock media={item.media} place="drawer" origin={item} />
       <Quote item={item} />
-      {preview && <LinkPreview link={preview} />}
+      {preview && <LinkPreview key={preview.url} link={preview} />}
     </div>
   );
 }

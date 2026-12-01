@@ -160,6 +160,11 @@ class Item(Base):
     author_avatar: Mapped[str | None] = mapped_column(Text)
     posted_at: Mapped[datetime | None] = mapped_column(TZ)
     lang: Mapped[str | None] = mapped_column(Text)
+    # The body in English, for an item in another language, and where it came from: "x" (the
+    # translation X sent with the post) or the id of the model that wrote it. "none" in
+    # `translation_source` alone means it was checked and needs none.
+    body_en: Mapped[str | None] = mapped_column(Text)
+    translation_source: Mapped[str | None] = mapped_column(Text)
     likes: Mapped[int | None] = mapped_column(BigInteger)
     reposts: Mapped[int | None] = mapped_column(BigInteger)
     replies: Mapped[int | None] = mapped_column(BigInteger)
@@ -218,6 +223,8 @@ class ItemMedia(Base):
     height: Mapped[int | None] = mapped_column(Integer)
     alt_text: Mapped[str | None] = mapped_column(Text)
     extract_text: Mapped[str | None] = mapped_column(Text)
+    # What the media is about, in a few sentences; set beside a transcript (a description is its own summary).
+    extract_summary: Mapped[str | None] = mapped_column(Text)
     extract_kind: Mapped[str | None] = mapped_column(Text)  # transcript, description, ocr
     extract_format: Mapped[str | None] = mapped_column(Text)  # plain, timestamped
     extract_status: Mapped[str] = mapped_column(Text, server_default="none")
@@ -249,6 +256,7 @@ class ItemLink(Base):
     title: Mapped[str | None] = mapped_column(Text)
     description: Mapped[str | None] = mapped_column(Text)
     image_url: Mapped[str | None] = mapped_column(Text)
+    fetched_at: Mapped[datetime | None] = mapped_column(TZ)  # when the page was read for its title (kosha.link_previews)
     position: Mapped[int] = mapped_column(Integer, server_default=text("0"))
 
     __table_args__ = (UniqueConstraint("item_id", "url"),)

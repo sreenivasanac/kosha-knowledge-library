@@ -28,6 +28,8 @@ export interface Media {
   extract_status: string;
   extract_kind: string | null;
   extract_text?: string | null;
+  /** What the media is about; beside a transcript. A description is its own summary (in `extract_text`). */
+  extract_summary?: string | null;
 }
 export interface Link {
   url: string;
@@ -68,6 +70,9 @@ export interface Item {
   captured_at: string;
   content_types: string[];
   lang: string | null;
+  /** The body in English, for a post in another language; `translation_source` is "x" (X's own) or a model id. */
+  body_en?: string | null;
+  translation_source?: string | null;
   likes: number | null;
   reposts: number | null;
   replies: number | null;
@@ -337,7 +342,12 @@ export const tagsQuery = { queryKey: ['tags'], queryFn: () => api<TagNode[]>('/a
 export const collectionsQuery = { queryKey: ['collections'], queryFn: () => api<Collection[]>('/api/collections') };
 export const statsQuery = { queryKey: ['stats'], queryFn: () => api<Record<string, number | string | null>>('/api/stats') };
 export const facetsQuery = { queryKey: ['facets'], queryFn: () => api<{ sources: { value: string; count: number }[]; years: { value: string; count: number }[] }>('/api/facets') };
-export const settingsQuery = { queryKey: ['settings'], queryFn: () => api<Record<string, boolean | number | string>>('/api/settings') };
+export const settingsQuery = { queryKey: ['settings'], queryFn: () => api<Record<string, boolean | number | string | string[]>>('/api/settings') };
+/** The languages this user reads in the original; other posts with a translation show in English first. */
+export function useOriginalLanguages(): string[] {
+  const kept = useQuery({ ...settingsQuery, staleTime: Infinity }).data?.original_languages;
+  return Array.isArray(kept) ? kept : [];
+}
 export const keybindingsQuery = { queryKey: ['keybindings'], queryFn: () => api<Record<string, string>>('/api/keybindings'), staleTime: Infinity };
 /** The signed-in person. The fields after `email` are absent on a server from before accounts had roles. */
 export interface Me {

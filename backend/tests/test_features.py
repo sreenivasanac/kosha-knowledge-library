@@ -249,7 +249,7 @@ def media_item(session, user):
 
 @pytest.fixture
 def fake_media(monkeypatch, fake_llm):
-    """No network, no ffmpeg: downloads write a small file, audio is the file itself."""
+    """No network, no ffmpeg, no video model: downloads write a small file, audio is the file itself."""
     fetched, transcripts = [], []
 
     def download(client, url, dest, max_bytes):
@@ -264,6 +264,8 @@ def fake_media(monkeypatch, fake_llm):
     monkeypatch.setattr(llm, "transcription_key", lambda: None)  # whatever .env holds: the OpenAI fallback
     monkeypatch.setattr(media_text, "_download", download)
     monkeypatch.setattr(media_text, "_audio_pieces", lambda video, folder: [video])
+    monkeypatch.setattr(media_text, "ffmpeg_path", lambda: None)  # no frames: a video's summary is made from its preview image
+    monkeypatch.setattr(llm, "has_key", lambda model: False)
     monkeypatch.setattr(media_text.llm, "transcribe", transcribe)
     return SimpleNamespace(fetched=fetched, transcripts=transcripts, llm=fake_llm)
 
@@ -274,22 +276,27 @@ def test_media_text_estimate_and_extract(session, user, media_item, fake_media):
     billed = 2 * (1 - media_text.EXPECTED_SKIP_MINUTES)  # the speech pre-filter's expected share is taken off
     assert media_text.estimate(session, user.id, rows) == {
         "n_media": 3, "minutes": 2.0, "expected_billed_minutes": round(billed, 1), "images": 2, "unknown_duration": 0,
-        "estimate_usd": round(billed * 0.0045 + (2 + media_text.EXPECTED_SKIP_FILES) * media_text.IMAGE_ESTIMATE_USD, 4),
+        "estimate_usd": round(billed * 0.0045 + 3 * media_text.IMAGE_ESTIMATE_USD, 4),
         "provider": "openai", "model": "openai/gpt-transcribe"}
     assert media_text.pending(session, user.id) == [] and len(media_text.pending(session, user.id, everything=True)) == 3
     before = item.content_hash
 
-    fake_media.llm.script = [reply(json.dumps({"description": "A latency chart.", "text": "p99 12ms"}))]
+    fake_media.llm.script = [reply(json.dumps({"gist": "A talk on tuning HNSW.", "key_terms": ["HNSW"]})),  # the video's summary
+                             reply(json.dumps({"gist": "A latency chart.", "title": "p99 12ms", "key_terms": []}))]
     media_text.start(session, user.id, rows, background=False)
     for row in (video, photo, evil, item):
         session.refresh(row)
-    assert fake_media.fetched == ["https://video.twimg.com/small.mp4", "https://pbs.twimg.com/media/a.jpg"]  # smallest mp4; allow-listed hosts only
+    # smallest mp4, then its preview image for the summary; allow-listed hosts only
+    assert fake_media.fetched == ["https://video.twimg.com/small.mp4", "https://pbs.twimg.com/thumb.jpg", "https://pbs.twimg.com/media/a.jpg"]
     assert (video.extract_status, video.extract_kind, video.extract_format, video.extract_lang) == ("done", "transcript", "plain", "en")
     assert fake_media.transcripts == [("openai/gpt-transcribe", 2.0, "demo")]
-    assert photo.extract_text == "A latency chart.\nText in image: p99 12ms" and photo.extract_kind == "description"
+    assert video.extract_text == "We tune HNSW for pgvector." and video.extract_summary == "A talk on tuning HNSW.\nKey terms: HNSW"
+    sent = fake_media.llm.calls[0]["messages"][0]["content"]  # the summary call reads the post, the transcript and the picture
+    assert [part["type"] for part in sent] == ["text", "text", "text", "image_url"] and "We tune HNSW" in sent[2]["text"]
+    assert photo.extract_text == "A latency chart.\nTitle: p99 12ms" and photo.extract_kind == "description" and photo.extract_summary is None
     assert evil.extract_status == "failed" and evil.extract_text is None
     # Search sees it: summary, content hash and the text-search column were refreshed.
-    assert item.content_hash != before and "Transcript: We tune HNSW" in item.summary
+    assert item.content_hash != before and "Video: A talk on tuning HNSW." in item.summary
     assert session.scalar(select(func.count()).select_from(Item).where(Item.tsv_extra.op("@@")(func.to_tsquery("english", "hnsw & p99")))) == 1
     status = media_text.status(session, user.id)
     assert status["counts"] == {"none": 0, "queued": 0, "done": 2, "failed": 1} and not status["running"]
@@ -303,10 +310,20 @@ def test_media_text_silent_video_gets_its_preview_described(session, user, media
     def silent(video_path, folder):
         raise media_text.ExtractError(media_text.SILENT)
     monkeypatch.setattr(media_text, "_audio_pieces", silent)
-    fake_media.llm.script = [reply(json.dumps({"description": "A game screenshot.", "text": ""}))]
+    fake_media.llm.script = [reply(json.dumps({"gist": "A game screenshot."}))]
     spent, reason = media_text.extract_one(session, user.id, video)
     assert reason is None and spent == 0.001 and video.extract_kind == "description" and video.extract_text == "A game screenshot."
     assert fake_media.fetched[-1] == "https://pbs.twimg.com/thumb.jpg"
+    # A post in another language, and a video model that has a key: the clip is sent whole instead.
+    monkeypatch.setattr(llm, "has_key", lambda model: True)
+    monkeypatch.setattr(llm, "_api_key", lambda model, speech=False: "k")
+    item.lang = "ta"
+    session.commit()
+    fake_media.llm.script = [reply(json.dumps({"gist": "Gameplay of a platformer."}))]
+    spent, reason = media_text.extract_one(session, user.id, video)
+    call = fake_media.llm.calls[-1]
+    assert reason is None and video.extract_text == "Gameplay of a platformer." and video.extract_model == call["model"] == "gemini/gemini-3.1-flash-lite"
+    assert call["messages"][0]["content"][-1]["file"]["format"] == "video/mp4"
 
 
 def test_media_text_routes(client, session, user, media_item, fake_media, monkeypatch):

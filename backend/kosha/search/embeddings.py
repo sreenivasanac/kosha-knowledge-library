@@ -20,6 +20,7 @@ from kosha.config import EMBEDDING_DIM, get_settings
 from kosha.keys import get_key
 from kosha.models import DemoQueryVector, ItemEmbedding, SpendLedger
 from kosha.prefs import load_settings
+from kosha.search.text_sql import link_texts, media_gists
 from kosha.summaries import RULE_METHODS
 
 # --- Tunables ---------------------------------------------------------------
@@ -30,7 +31,7 @@ PRICE_PER_M_TOKENS_USD = {"voyage-4-large": 0.12, "voyage-4": 0.06, "voyage-4-li
                           # rerankers (kosha.search.rerank): tokens = query tokens x documents + document tokens
                           "rerank-3": 0.05, "rerank-3-lite": 0.02}  # https://docs.voyageai.com/docs/pricing.md
 BODY_MAX_CHARS = 6000
-MEDIA_MAX_CHARS = 2000  # of the transcripts and image descriptions together
+MEDIA_MAX_CHARS = 2000  # of the media gists (summaries, descriptions, alt text) together
 # voyage-4-large takes 1,000 texts and 120K tokens a request. Budgeted in
 # characters (about 3 per token at worst) to stay well inside the token limit.
 BATCH_MAX_ITEMS = 128
@@ -45,15 +46,14 @@ PROVIDER = "voyage"
 # the media extracts so a video or image post is found by what it shows. Author, tags and the
 # note are left out on purpose: they are qualifiers, and embedding the author
 # would make "similar" mean "same author".
-DOCS_SQL = text("""
+DOCS_SQL = text(f"""
 SELECT i.id, i.title, left(i.body, :body_max) AS body, i.summary, i.summary_method,
   (SELECT string_agg(concat_ws(' ', q.title, left(q.body, :body_max)), E'\\n')
      FROM item_relations r JOIN items q ON q.id = r.to_item_id
     WHERE r.from_item_id = i.id AND r.relation = 'quotes') AS quoted,
-  (SELECT string_agg(concat_ws(': ', l.title, l.description), E'\\n' ORDER BY l.position)
-     FROM item_links l WHERE l.item_id = i.id AND l.title IS NOT NULL) AS links,
-  (SELECT left(string_agg(concat_ws(' ', m.alt_text, m.extract_text), E'\n' ORDER BY m.position), :media_max)
-     FROM item_media m WHERE m.item_id = i.id AND (m.alt_text IS NOT NULL OR m.extract_text IS NOT NULL)) AS media,
+  {link_texts()} AS links,
+  left({media_gists()}, :media_max) AS media,
+  left(i.body_en, :body_max) AS body_en,
   e.content_hash AS embedded_hash
 FROM items i
 LEFT JOIN item_embeddings e ON e.item_id = i.id AND e.model = :model
@@ -70,6 +70,8 @@ def document_text(row) -> str:
     """Title, body, quoted post, link titles, the start of the media extracts
     and (only when it adds something the body does not say) the summary."""
     parts = [row.title, row.body]
+    if row.body_en:
+        parts.append(f"English: {row.body_en}")
     if row.quoted:
         parts.append(f"Quoted: {row.quoted}")
     if row.links:

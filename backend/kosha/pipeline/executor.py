@@ -33,6 +33,7 @@ from kosha.prefs import load_settings
 from kosha.search import engine
 from kosha.search.embeddings import DOC_MODEL, QUERY_MODEL, EmbeddingError, check_cap, embed_texts, query_vector, record_spend
 from kosha.search import rerank as reranking
+from kosha.search.text_sql import media_gists
 from kosha.search.query import KEYS, SORT_KEYS, And, Not, Or, QueryError, Text, compile_filter, order_by, parse, to_string
 from kosha.summaries import item_text
 
@@ -44,7 +45,7 @@ SAMPLE_SEED = 0  # `sample` without a seed repeats, so a confirmed write sees th
 DEFAULT_ROWS = 5  # rows shown when the pipeline has no `show`
 DEFAULT_ROW_FIELDS = ("id", "author", "date", "text:60")
 SHOW_MAX_ROWS = 300  # rows fetched for `show`; the token cap cuts sooner
-SHOW_DEFAULT_CHARS = {"summary": 100, "body": 100, "text": 60, "title": 60, "url": 80, "tags": 60, "folder": 40, "domain": 40}
+SHOW_DEFAULT_CHARS = {"summary": 100, "body": 100, "body_en": 100, "media": 150, "text": 60, "title": 60, "url": 80, "tags": 60, "folder": 40, "domain": 40}
 PREVIEW_SAMPLES = 5
 COUNT_DEFAULT_TOP = 20
 TERMS_DEFAULT_TOP = 15
@@ -59,7 +60,8 @@ ANSWER_BANDS = (0.2, 0.5, 0.8, 0.9)
 COUNT_DIMS = ("author", "domain", "tag", "folder", "month", "year", "source", "type", "lang")
 STAT_FIELDS = {"likes": "likes", "views": "views", "reposts": "reposts", "replies": "replies",
                "duration": "duration_s", "len": "char_length(coalesce(body, ''))"}
-SHOW_FIELDS = ("id", "author", "date", "source", "summary", "body", "text", "title", "tags", "folder", "domain", "url", "score")
+SHOW_FIELDS = ("id", "author", "date", "source", "summary", "body", "body_en", "media", "text", "title", "tags", "folder",
+               "domain", "url", "score")
 WRITE_STAGES = ("tag", "untag", "roles", "list", "save", *writes.STATE_WRITES)
 NAME_RE = r"[A-Za-z_][\w.-]*"
 
@@ -88,6 +90,7 @@ SUMMARISE    count | count by author|domain|tag|folder|month|year|source|type|la
   stats [likes|views|len|duration|p] | terms [N] (stems distinctive to this set)
   groups [k] [as prefix] (embedding groups saved as @prefix1.. with size, cohesion, 3 samples)
 SHOW         show id author date summary:80 body:200 title tags folder domain url score p
+             also media:300 (what the pictures and videos say), body_en:500 (the English translation of a post in another language)
 SAVE         as @name   (7 days from last use)
 WRITE (last stage; over 25 items returns a preview and confirm token: call again with it)
   tag "A/B" [role primary|secondary|other|auto] | untag "A/B" | roles auto | star | unstar | read
@@ -827,6 +830,9 @@ def _rows(ctx: Ctx, ids: list[int], fields: list[tuple[str, int | None]]) -> lis
                 "ORDER BY array_position(ARRAY['primary','secondary','other'], role)"), {"ids": ids, "ns": ctx.namespace}):
             if tag_id in paths:
                 extra["tags"].setdefault(item_id, []).append(paths[tag_id][1] + ("*" if role == "primary" else ""))
+    if "media" in names:
+        extra["media"] = {i: [gists] for i, gists in ctx.session.execute(text(
+            f"SELECT i.id, {media_gists()} FROM items i WHERE i.id = ANY(:ids)"), {"ids": ids}) if gists}
     for name, sql in (("folder", "SELECT ic.item_id, c.name FROM item_collections ic JOIN collections c ON c.id = ic.collection_id WHERE ic.item_id = ANY(:ids)"),
                       ("domain", "SELECT DISTINCT item_id, domain FROM item_links WHERE item_id = ANY(:ids) AND domain IS NOT NULL")):
         if name in names:

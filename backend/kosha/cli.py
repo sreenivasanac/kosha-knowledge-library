@@ -146,6 +146,28 @@ def embed(limit: int = typer.Option(None, help="Stop after this many items"), us
     typer.echo(" ".join(f"{k}={round(v, 4) if isinstance(v, float) else v}" for k, v in totals.items()))
 
 
+@app.command("link-previews")
+def link_previews_cmd(limit: int = typer.Option(None, help="Stop after this many links"), user_email: str = USER_OPTION):
+    """Read the title and description of linked pages that have none (no model; each link is tried once)."""
+    from kosha.db import SessionLocal
+    from kosha.link_previews import fill
+
+    with SessionLocal() as session:
+        counts = fill(session, _user(session, user_email).id, limit=limit)
+    typer.echo(" ".join(f"{k}={v}" for k, v in counts.items()))
+
+
+@app.command("translate")
+def translate_cmd(limit: int = typer.Option(None, help="Stop after this many items"), user_email: str = USER_OPTION):
+    """Translate items in another language to English (the small model, under the monthly LLM cap)."""
+    from kosha.db import SessionLocal
+    from kosha.translate import translate
+
+    with SessionLocal() as session:
+        counts = translate(session, _user(session, user_email).id, limit=limit)
+    typer.echo(" ".join(f"{k}={v}" for k, v in counts.items()))
+
+
 @app.command("sync-x")
 def sync_x(user_email: str = USER_OPTION):
     """Run the official X API bookmark sync once (does nothing unless the
@@ -160,7 +182,7 @@ def sync_x(user_email: str = USER_OPTION):
 
 
 @app.command()
-def reparse():
+def reparse(everything: bool = typer.Option(False, "--all", help="Every stored capture, not only the failed ones (after a parser learned a new field)")):
     """Parse again every stored capture whose parsing failed (after a parser fix)."""
     from kosha.db import SessionLocal
     from kosha.ingest import ingest_envelope
@@ -168,7 +190,7 @@ def reparse():
 
     fixed = failed = 0
     with SessionLocal() as session:
-        for capture in session.scalars(select(Capture).where(Capture.parse_error.is_not(None)).order_by(Capture.id)).all():
+        for capture in session.scalars(select(Capture).where(*(() if everything else (Capture.parse_error.is_not(None),))).order_by(Capture.id)).all():
             envelope = {"source": capture.source, "kind": capture.kind, "meta": capture.meta, "payload": capture.payload}
             ingest_envelope(session, capture.user_id, envelope)  # finds the same row by its payload hash
             session.commit()

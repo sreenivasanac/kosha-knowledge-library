@@ -90,8 +90,10 @@ def test_no_speech_skips_the_paid_call(session, user, tmp_path, monkeypatch):
     monkeypatch.setattr(media_text, "speech_seconds", lambda piece, enough=None: 0.4)
     monkeypatch.setattr(llm, "transcribe", lambda *a, **k: pytest.fail("a clip without speech was sent for transcription"))
     described = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
-        content=json.dumps({"description": "A screen recording of a terminal.", "text": ""})))], cost_usd=0.0003)
+        content=json.dumps({"gist": "A screen recording of a terminal."})))], cost_usd=0.0003)
     monkeypatch.setattr(llm, "complete", lambda *a, **k: described)
+    monkeypatch.setattr(llm, "has_key", lambda model: False)  # no video model: the summary is made from the preview image
+    monkeypatch.setattr(media_text, "ffmpeg_path", lambda: None)
     state = media_text.start(session, user.id, [video], background=False) and media_text.status(session, user.id)["job"]
     session.refresh(video)
     assert (video.extract_status, video.extract_kind, video.extract_text) == ("done", "description", "A screen recording of a terminal.")
@@ -117,7 +119,7 @@ def test_each_piece_is_charged_by_its_own_length_and_an_unpriced_model_is_refuse
         return {"text": "words", "lang": "en", "segments": None, "usd": 0.0}
 
     monkeypatch.setattr(llm, "transcribe", transcribe)
-    media_text._transcribe(session, user.id, video, tmp_path)
+    media_text._transcribe(session, user.id, video, tmp_path / "a.mp4", tmp_path)
     assert minutes == [20, 1]  # not 10.5 each
 
     monkeypatch.undo()

@@ -94,3 +94,13 @@ export const STORAGE_KEYS = {
 
 /** Sent as X-Requested-With on every request; the backend rejects writes without it. */
 export const CSRF_HEADER_VALUE = 'kosha';
+
+/** Language codes (as X and the server give them) to English names, for translated posts and the "keep in the original" setting. */
+export const LANGUAGES: Record<string, string> = {
+  ar: 'Arabic', bn: 'Bengali', zh: 'Chinese', cs: 'Czech', da: 'Danish', nl: 'Dutch', fi: 'Finnish', fr: 'French', de: 'German', el: 'Greek',
+  gu: 'Gujarati', he: 'Hebrew', hi: 'Hindi', id: 'Indonesian', it: 'Italian', ja: 'Japanese', kn: 'Kannada', ko: 'Korean', ml: 'Malayalam',
+  mr: 'Marathi', no: 'Norwegian', fa: 'Persian', pl: 'Polish', pt: 'Portuguese', pa: 'Punjabi', ru: 'Russian', sa: 'Sanskrit', es: 'Spanish',
+  sv: 'Swedish', ta: 'Tamil', te: 'Telugu', th: 'Thai', tr: 'Turkish', uk: 'Ukrainian', ur: 'Urdu', vi: 'Vietnamese',
+};
+/** The server transcribes only this much of a recording; a longer one says so above its transcript. */
+export const TRANSCRIPT_MAX_MINUTES = 10;

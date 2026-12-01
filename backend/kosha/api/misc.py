@@ -1,4 +1,5 @@
 """Sidebar data (folders, source and year facets), stats, settings, keybindings."""
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -14,6 +15,8 @@ from kosha.prefs import load_settings
 from kosha.schemas import CollectionOut, Facets
 
 router = APIRouter(tags=["library"])
+
+ORIGINAL_LANGUAGES_MAX = 30  # codes in the `original_languages` setting
 
 # Lists show saved items that are not in the Archive; counts match that.
 LISTED = (Item.is_saved, Item.archived_at.is_(None))
@@ -94,6 +97,8 @@ def patch_settings(body: dict[str, Any], user: User = Depends(current_user), ses
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Unknown setting: {key}")
         number = isinstance(default, (int, float)) and not isinstance(default, bool)
         ok = (isinstance(value, (int, float)) and not isinstance(value, bool)) if number else isinstance(value, type(default))
+        if key == "original_languages":
+            ok = ok and len(value) <= ORIGINAL_LANGUAGES_MAX and all(isinstance(v, str) and re.fullmatch(r"[a-z]{2,3}", v) for v in value)
         if not ok or (key == "page_size" and value not in PAGE_SIZES):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Invalid value for {key}")
         session.merge(Setting(user_id=user.id, key=key, value=value))

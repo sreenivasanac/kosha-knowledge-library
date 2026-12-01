@@ -5,7 +5,7 @@ import { askExtension, getExtensionId } from './ArchiveTools';
 import { Link, useSearch } from '@tanstack/react-router';
 import { Account, ApiKeys, Export, Import, Instance, Storage, Users } from './AdminSettings';
 import { api, isAdmin, keybindingsQuery, meQuery, settingsQuery, useCapabilities, useIsDemo } from './api';
-import { DEMO_UNAVAILABLE, SEQUENCE_TIMEOUT_MS, STORAGE_KEYS } from './constants';
+import { DEMO_UNAVAILABLE, LANGUAGES, SEQUENCE_TIMEOUT_MS, STORAGE_KEYS } from './constants';
 import { ago, fullDate, shortDate, usd } from './format';
 import { startSync } from './Palette';
 import { syncQuery, xApiSync } from './Shell';
@@ -396,6 +396,26 @@ export function SettingsPage() {
             <Toggle label="Store images" help="Keeps photos in Kosha so they still load if the source removes them." checked={!!s.store_images} onChange={(v) => void patch({ store_images: v })} />
             <Toggle label="Store videos" help="Keeps video and audio files too. They take far more space; previews are always stored." checked={!!s.store_videos} onChange={(v) => void patch({ store_videos: v })} />
           </Card>
+          {/* Shown when the server has the setting. */}
+          {Array.isArray(s.original_languages) && (
+            <Card title="Languages">
+              <fieldset>
+                <legend className="text-sm font-medium">Languages to keep in the original</legend>
+                <p className="mb-2 text-sm text-ink-2">Posts in other languages are shown in English, with the original one click away.</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {Object.entries(LANGUAGES).map(([code, name]) => {
+                    const kept = (s.original_languages as string[]).includes(code);
+                    return (
+                      <label key={code} className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-sm has-focus-visible:outline-2 has-focus-visible:outline-accent ${kept ? 'border-accent bg-accent-soft text-ink' : 'border-line text-ink-2 hover:border-ink-3'}`}>
+                        <input type="checkbox" className="sr-only" checked={kept} onChange={() => void patch({ original_languages: kept ? (s.original_languages as string[]).filter((c) => c !== code) : [...(s.original_languages as string[]), code] })} />
+                        {name}
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+            </Card>
+          )}
           <Card title="X API sync">
             <Toggle label="Sync new bookmarks from the X API" help="A paid daily fetch, on top of what the extension captures." checked={!!s.x_api_sync_enabled} onChange={(v) => void patch({ x_api_sync_enabled: v })} />
             {/* Keyed by the stored value, so the field shows what the server holds after a save. */}

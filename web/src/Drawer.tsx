@@ -4,12 +4,13 @@ import { Archive, ArchiveRestore, ChevronDown, ChevronUp, CircleCheck, ExternalL
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { serialSaver } from './edits';
 import { bulk, runAction, setArchived } from './actions';
-import { api, invalidateLibrary, useCapabilities, useWhyUnavailable, type Item } from './api';
-import { MEDIA_TEXT_POLL_MS } from './constants';
+import { api, invalidateLibrary, useCapabilities, useWhyUnavailable, type Item, type Media } from './api';
+import { MEDIA_TEXT_POLL_MS, TRANSCRIPT_MAX_MINUTES } from './constants';
 import { fullDate } from './format';
 import { Engagement, ItemFull, SourceIcon, TagRow } from './ItemCard';
 import { setSearch } from './nav';
 import { getState, openOverlay, toastError, useStore } from './store';
+import { languageName, summaryParts } from './text';
 import { ErrorNote, useHint } from './ui';
 
 /** The last `n` press the note field answered (see `noteFocus` in the store). */
@@ -53,6 +54,39 @@ const INTERACTIVE = 'a, button, input, select, textarea, label, summary, video, 
 
 /** True while the text of one of the item's media files is being made (see `GET /api/media-text/status` for `queued`). */
 const textPending = (item: Item | undefined) => !!item?.media.some((m) => m.extract_status === 'queued');
+
+/** What a media file is about, then (for a recording) what was said, folded away. */
+function MediaText({ m }: { m: Media }) {
+  const transcript = m.extract_kind === 'transcript' ? m.extract_text : null;
+  const summary = m.extract_summary ?? (transcript ? null : m.extract_text);
+  const parts = summary ? summaryParts(summary) : null;
+  return (
+    <>
+      {parts && (
+        <div className="mt-2 space-y-1">
+          {parts.title && <p className="font-medium text-ink">{parts.title}</p>}
+          <p className="whitespace-pre-wrap text-ink">{parts.gist}</p>
+          {parts.terms.length > 0 && (
+            <ul aria-label="Key terms" className="flex flex-wrap gap-1 pt-0.5">
+              {parts.terms.map((t) => (
+                <li key={t} className="rounded-full border border-line px-2 py-px text-xs text-ink-2">
+                  {t}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {transcript && (
+        // Open when it is all there is (a transcript from before summaries were made).
+        <details className="mt-2" open={!parts}>
+          <summary className="cursor-pointer text-ink-2 hover:text-ink">Transcript{(m.duration_ms ?? 0) > TRANSCRIPT_MAX_MINUTES * 60_000 ? ` (first ${TRANSCRIPT_MAX_MINUTES} minutes)` : ''}</summary>
+          <p className="mt-1.5 max-h-60 overflow-y-auto whitespace-pre-wrap text-ink">{transcript}</p>
+        </details>
+      )}
+    </>
+  );
+}
 
 function Heading({ children }: { children: ReactNode }) {
   return <h3 className="mb-1.5 text-sm font-semibold text-ink-2">{children}</h3>;
@@ -216,7 +250,7 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-ink-2">
                           {m.type.replace('_', ' ')} {i + 1}
-                          {m.extract_status !== 'none' && ` · ${m.extract_kind ?? 'text'} ${m.extract_status}`}
+                          {m.extract_status !== 'none' && ` · ${m.extract_kind === 'description' ? 'summary' : (m.extract_kind ?? 'text')} ${m.extract_status}`}
                         </span>
                         {!m.extract_text && m.extract_status !== 'queued' && (
                           <button className="btn h-7 px-2 text-xs" disabled={!caps.mediaText} title={caps.mediaText ? hint('Get the text of this item’s media', 'item.mediaText') : why('Media text')} onClick={() => openOverlay({ kind: 'mediaText', ids: [item.id] })}>
@@ -238,7 +272,7 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
                           The text could not be made{run?.job?.errors?.[m.id] ? `: ${run.job.errors[m.id]}` : '.'}
                         </p>
                       )}
-                      {m.extract_text && <p className="mt-2 max-h-60 overflow-y-auto whitespace-pre-wrap text-ink">{m.extract_text}</p>}
+                      <MediaText m={m} />
                     </li>
                   ))}
                 </ul>
@@ -255,7 +289,7 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
                     ['Captured', fullDate(item.captured_at)],
                     ['Source', `${item.source} · ${item.source_id}`],
                     ['Contains', item.content_types.join(', ')],
-                    ['Language', item.lang],
+                    ['Language', item.lang && languageName(item.lang)],
                     ['Folders', item.collections.map((c) => c.name).join(', ')],
                     ['Read', item.read ? 'Yes' : 'No'],
                     ['Kept as', item.is_saved ? 'Saved item' : 'Context only (quoted or thread post)'],

@@ -66,6 +66,8 @@ SETS    as @name | union @a | intersect @a | except @a
 COUNT   count | count by author|domain|tag|folder|month|year|source|type|lang [top N] | stats [likes|len|duration] \
 | terms [N] | groups [k]
 SHOW    show id author date summary:150 body:1500 title tags domain url score <answer name>   (number = characters)
+        also media:300 (what the pictures and videos say) and body_en:1500 (the English translation of a post in \
+another language)
 Without `show` you get 5 short rows. A reply is capped, so ask only for the fields you need.
 
 HOW TO WORK

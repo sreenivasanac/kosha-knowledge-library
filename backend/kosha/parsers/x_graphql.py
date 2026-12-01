@@ -205,6 +205,20 @@ def _status_url_matches(url: str | None, tweet_id: str | None) -> bool:
     return bool(tweet_id and url and re.search(rf"(?:twitter|x)\.com/[^/]+/status/{tweet_id}\b", url))
 
 
+def _x_translation(tweet: dict) -> dict:
+    """The English translation X sends with some posts in another language
+    (`grok_translated_post_with_availability`), as item fields; empty without one."""
+    data = dig(tweet, "grok_translated_post_with_availability", "data") or {}
+    translation = data.get("translation") if isinstance(data, dict) else None
+    if isinstance(translation, dict):  # seen as plain text; a {text: …} object is accepted too
+        translation = translation.get("text")
+    if not isinstance(translation, str) or not translation.strip():
+        return {}
+    if not str(data.get("destination_language") or "en").lower().startswith("en"):
+        return {}
+    return {"body_en": html.unescape(translation).strip(), "translation_source": "x"}
+
+
 def parse_tweet(tweet: dict, out: dict[str, ParsedItem], is_saved: bool) -> ParsedItem:
     """Turn one unwrapped Tweet object into a ParsedItem (and, through `out`,
     its quoted post as a context item)."""
@@ -284,6 +298,7 @@ def parse_tweet(tweet: dict, out: dict[str, ParsedItem], is_saved: bool) -> Pars
             "author_avatar": dig(user, "avatar", "image_url") or dig(user, "legacy", "profile_image_url_https"),
             "posted_at": _parse_time(legacy.get("created_at")),
             "lang": legacy.get("lang"),
+            **_x_translation(tweet),
             "likes": legacy.get("favorite_count"),
             "reposts": legacy.get("retweet_count"),
             "replies": legacy.get("reply_count"),

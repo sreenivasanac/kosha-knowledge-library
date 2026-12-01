@@ -25,6 +25,8 @@ from kosha.summaries import summarize
 
 PAGE_MAX_BYTES = 1024 * 1024  # the <head> is all that is read
 PAGE_TIMEOUT_S = 15
+TEXT_MAX_CHARS = 500  # of a title or description
+IMAGE_URL_MAX_CHARS = 2000
 SOURCE = "web"
 
 
@@ -45,7 +47,7 @@ def public_https(url: str) -> bool:
 
 
 def fetch_page_meta(url: str, client: httpx.Client | None = None) -> dict:
-    """`{title, description}` from the page's head; empty when the page cannot
+    """`{title, description, image}` from the page's head; empty when the page cannot
     be read safely. Never raises: the item is saved either way."""
     own = client is None
     client = client or httpx.Client(timeout=PAGE_TIMEOUT_S, headers={"User-Agent": f"{APP_NAME}/1.0"})
@@ -65,8 +67,14 @@ def fetch_page_meta(url: str, client: httpx.Client | None = None) -> dict:
                     if len(body) >= PAGE_MAX_BYTES:
                         break
             page = body[:PAGE_MAX_BYTES].decode(response.encoding or "utf-8", errors="replace")
+            try:  # the address is taken whole (a signed one is long); one that cannot be parsed is dropped
+                image = urljoin(url, _meta(page, "og:image", IMAGE_URL_MAX_CHARS) or "")
+                image = image if image != url and urlparse(image).scheme == "https" else None
+            except ValueError:
+                image = None
             return {"title": _meta(page, "og:title") or _first(r"<title[^>]*>(.*?)</title>", page),
-                    "description": _meta(page, "og:description") or _meta(page, "description")}
+                    "description": _meta(page, "og:description") or _meta(page, "description"),
+                    "image": image}
         return {}
     except (httpx.HTTPError, OSError):
         return {}
@@ -75,16 +83,16 @@ def fetch_page_meta(url: str, client: httpx.Client | None = None) -> dict:
             client.close()
 
 
-def _first(pattern: str, page: str) -> str | None:
+def _first(pattern: str, page: str, max_chars: int = TEXT_MAX_CHARS) -> str | None:
     match = re.search(pattern, page, re.I | re.S)
-    return " ".join(html.unescape(match.group(1)).split())[:500] or None if match else None
+    return " ".join(html.unescape(match.group(1)).split())[:max_chars] or None if match else None
 
 
-def _meta(page: str, name: str) -> str | None:
+def _meta(page: str, name: str, max_chars: int = TEXT_MAX_CHARS) -> str | None:
     """content of <meta property|name="…">, with the attributes in either order."""
     key = re.escape(name)
-    return (_first(rf'<meta[^>]+(?:property|name)=["\']{key}["\'][^>]*content=["\'](.*?)["\']', page)
-            or _first(rf'<meta[^>]+content=["\'](.*?)["\'][^>]*(?:property|name)=["\']{key}["\']', page))
+    return (_first(rf'<meta[^>]+(?:property|name)=["\']{key}["\'][^>]*content=["\'](.*?)["\']', page, max_chars)
+            or _first(rf'<meta[^>]+content=["\'](.*?)["\'][^>]*(?:property|name)=["\']{key}["\']', page, max_chars))
 
 
 def add_item(session: Session, user_id: int, url: str | None = None, text: str | None = None,
