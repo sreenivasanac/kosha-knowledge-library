@@ -48,7 +48,6 @@ AUDIO_MAX_S = 10 * 60
 # Mono 16 kHz mp3, about 0.24 MB a minute; volumedetect reports the peak level in the same pass.
 AUDIO_ARGS = ("-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", "-af", "volumedetect")
 SILENCE_MAX_DB = -50.0  # a sound track that never gets louder than this is not sent for transcription
-STT_PROMPT_MAX_CHARS = 600  # the post's own text, given to the transcriber as context for names and terms
 FFMPEG_TIMEOUT_S = 600
 # Speech pre-filter: Silero VAD (MIT, https://github.com/snakers4/silero-vad), its 16 kHz
 # ONNX model run with onnxruntime; the `silero-vad` package itself needs torch.
@@ -297,10 +296,11 @@ def _transcribe(session: Session, user_id: int, media: ItemMedia, source: Path, 
     heard_ms = min(media.duration_ms, AUDIO_MAX_S * 1000) if ffmpeg_path() else media.duration_ms
     # Each piece is charged and capped by its own length (an even share only if ffmpeg cannot tell).
     lengths_ms = [heard_ms] if len(pieces) == 1 else [probe_duration_ms(piece) or heard_ms / len(pieces) for piece in pieces]
-    context = _post_text(session, media)[:STT_PROMPT_MAX_CHARS] or None
     texts, lines, timed, spent, lang = [], [], True, 0.0, None
     for n, piece in enumerate(pieces):
-        result = llm.transcribe(session, user_id, piece, model, lengths_ms[n] / 60000, prompt=context)
+        # No prompt: given the post's text as a hint, Whisper large-v3-turbo on DeepInfra returned an empty
+        # transcript for recordings full of speech (measured 1 Dec 2026). The summary model gets the post's text instead.
+        result = llm.transcribe(session, user_id, piece, model, lengths_ms[n] / 60000)
         spent += result["usd"]
         lang = lang or result["lang"]
         texts.append(result["text"])

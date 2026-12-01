@@ -289,7 +289,7 @@ def test_media_text_estimate_and_extract(session, user, media_item, fake_media):
     # smallest mp4, then its preview image for the summary; allow-listed hosts only
     assert fake_media.fetched == ["https://video.twimg.com/small.mp4", "https://pbs.twimg.com/thumb.jpg", "https://pbs.twimg.com/media/a.jpg"]
     assert (video.extract_status, video.extract_kind, video.extract_format, video.extract_lang) == ("done", "transcript", "plain", "en")
-    assert fake_media.transcripts == [("openai/gpt-transcribe", 2.0, "demo")]
+    assert fake_media.transcripts == [("openai/gpt-transcribe", 2.0, None)]  # no hint is sent to the transcriber
     assert video.extract_text == "We tune HNSW for pgvector." and video.extract_summary == "A talk on tuning HNSW.\nKey terms: HNSW"
     sent = fake_media.llm.calls[0]["messages"][0]["content"]  # the summary call reads the post, the transcript and the picture
     assert [part["type"] for part in sent] == ["text", "text", "text", "image_url"] and "We tune HNSW" in sent[2]["text"]
