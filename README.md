@@ -27,7 +27,9 @@ Each person on a server has their own library. It is under construction: it work
 - **Lists and saved views.** Hand-ordered lists of items, and searches saved by name.
 - **Ask.** A question in plain language, answered from the library with the cited items shown as cards. It shows the searches it ran, the time and the cost.
 - **Pipelines.** A small query language (`where … | hybrid "…" | jev "…" | count by author`) for filtering, ranking, judging with a yes/no classifier, counting and bulk writes. Writes over 25 items return a preview first, and every write can be undone.
-- **Media text.** Transcripts for video and audio and descriptions for images, so search can find what is said and shown. The count, the minutes and the cost are shown before anything runs.
+- **Media text.** A short summary of what each photo and video is about, and a transcript of what is said, so search and tagging can use what is shown and spoken. The count, the minutes and the cost are shown before anything runs.
+- **Link previews.** A link that came without a title gets its title, description and image from the page's own head. No model is involved.
+- **Translation.** A post in another language gets an English version, shown by default with the original one click away. In Settings you choose the languages you read in the original.
 - **Keyboard.** Every action has a key, and the keys can be remapped. `?` lists them.
 - **Archive and removal.** Archiving an item marks it for removal; the extension can then remove it at the source.
 - **Spending caps.** Every paid call is recorded. There is a monthly cap for the X API, for the classifier and for LLM calls.
@@ -66,7 +68,9 @@ Media is stored under `KOSHA_MEDIA_DIR` on the server's disk by default. It can 
 
 ## Media text
 
-Transcripts for video and audio, and descriptions for images. With a DeepInfra key set, transcripts use Whisper large-v3-turbo there by default; without one they use OpenAI. A speech filter runs on the server first, so recordings without speech are not sent. You see the number of files, the minutes and the cost before a run starts. The measurements behind these choices are in [transcription_2026-11-21](docs/experiments/transcription_2026-11-21.md).
+Each photo gets a summary of one to three sentences with a title and key terms, written by the small model from the picture and the post's text. Each video gets a transcript of its first ten minutes and a summary written from that transcript, two frames and the post's text. A video with nothing spoken is summarised from its frames. With a Gemini key set, a clip whose speech is not English is watched and heard whole by a video model instead, because Whisper does poorly on some languages. Measured cost: about $0.0002 a photo and $0.0005 to $0.002 a video ([media_summaries_2026-12-01](docs/experiments/media_summaries_2026-12-01.md)).
+
+With a DeepInfra key set, transcripts use Whisper large-v3-turbo there by default; without one they use OpenAI. A speech filter runs on the server first, so recordings without speech are not sent. You see the number of files, the minutes and the cost before a run starts. The measurements behind these choices are in [transcription_2026-11-21](docs/experiments/transcription_2026-11-21.md).
 
 ## Import and export
 
@@ -97,6 +101,7 @@ You need Postgres 17 with the `vector` (pgvector), `pg_trgm` and `ltree` extensi
    | `TYPESAFE_API_KEY` | Optional. The Jev yes/no classifier used by pipelines |
    | `OPENAI_API_KEY` | Optional. Ask, image descriptions, and transcripts when no DeepInfra key is set |
    | `DEEPINFRA_API_KEY` | Optional. Transcripts with Whisper large-v3-turbo |
+   | `GEMINI_API_KEY` | Optional. Summaries of videos whose speech is not English |
    | `KOSHA_LANDING` | Optional. `true` shows the landing page to signed-out visitors |
    | `KOSHA_X_ACCESS_TOKEN`, `KOSHA_X_USER_ID` | Optional. The official X API bookmark sync |
 
@@ -197,6 +202,7 @@ Each write-up in `docs/experiments/` records one measurement on a real library. 
 - [labeling](docs/experiments/labeling_2026-11-21.md): five ways for an agent to build a tag tree and label the library, compared against an LLM reference ([the 200 reference items](docs/experiments/labeling_reference_200.json)).
 - [summaries](docs/experiments/summaries_2026-11-21.md): five summary recipes compared; rule-built summaries stay the default and LLM summaries are not written.
 - [media_text](docs/experiments/media_text_2026-11-21.md): transcripts and image descriptions on 14 real media files: quality, cost and the size of a full run.
+- [media_summaries](docs/experiments/media_summaries_2026-12-01.md): the summary prompt on 36 photos and 32 videos, and when a video model beats transcript plus frames.
 - [transcription](docs/experiments/transcription_2026-11-21.md): DeepInfra Whisper turbo against OpenAI on 20 clips, and the speech filter that runs first.
 
 ## Credits
