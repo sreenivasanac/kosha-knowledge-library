@@ -36,3 +36,19 @@ Findings:
 Decision: English speech → transcript and frames; nothing spoken → frames;
 speech that is not English, or a post in another language with no transcript →
 the video model, up to ten minutes and 15 MB, falling back to frames.
+
+## Backfill (1 December 2026)
+
+Run over the whole library: 4,074 pictures, 2,448 videos up to ten minutes
+(787 with a transcript and a summary, 1,661 with nothing spoken and a summary
+only, 158 of those from the video model). Eight videos could not be downloaded
+(503, 403, 404). Cost: $1.79 for summaries, $0.50 for transcription.
+
+One finding changed the code. Whisper large-v3-turbo on DeepInfra returned an
+empty transcript when the post's text was sent as its `prompt`, so spoken
+videos were stored as "no speech" and the minutes were still charged. The
+transcriber now gets no prompt. Do not add one back without testing it on
+clips that are known to have speech.
+
+Not covered: 279 videos over ten minutes (made on demand), 139 LinkedIn videos
+and 42 X pictures with no file or address to fetch, and LinkedIn documents.
