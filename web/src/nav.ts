@@ -70,7 +70,10 @@ function clean(s: LibrarySearch): LibrarySearch {
 export function setSearch(patch: LibrarySearch, replace = false) {
   // A Jev result set (`snap`) is a filter of the library; Ask does not show one, so it opens there.
   const stay = hasDrawer() && (isLibraryPath() || patch.snap == null);
-  void router.navigate({ to: stay ? pathname() : '/', search: clean({ ...currentSearch(), ...patch }), replace });
+  // Opening, switching or closing the reader drawer leaves the list as it is: the router would
+  // otherwise scroll the window to the top, as it does after every navigation.
+  const drawerOnly = stay && Object.keys(patch).every((k) => k === 'item');
+  void router.navigate({ to: stay ? pathname() : '/', search: clean({ ...currentSearch(), ...patch }), replace, resetScroll: !drawerOnly });
 }
 
 /** Shows the library filtered by `q`, keeping the view, sort, mode and page size. */

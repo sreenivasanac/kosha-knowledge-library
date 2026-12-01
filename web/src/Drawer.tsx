@@ -1,10 +1,11 @@
 /** Reader drawer: one item in full (or its thread), with note, tags, media text and metadata. The list stays visible behind it. */
 import { useQuery } from '@tanstack/react-query';
-import { Archive, ArchiveRestore, ChevronDown, ChevronUp, CircleCheck, ExternalLink, Star, Tag, X } from 'lucide-react';
+import { Archive, ArchiveRestore, ChevronDown, ChevronUp, CircleCheck, ExternalLink, RefreshCw, Star, Tag, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { serialSaver } from './edits';
 import { bulk, runAction, setArchived } from './actions';
 import { api, invalidateLibrary, useCapabilities, useWhyUnavailable, type Item } from './api';
+import { MEDIA_TEXT_POLL_MS } from './constants';
 import { fullDate } from './format';
 import { Engagement, ItemFull, SourceIcon, TagRow } from './ItemCard';
 import { setSearch } from './nav';
@@ -47,6 +48,12 @@ function NoteEditor({ item }: { item: Item }) {
   );
 }
 
+/** What a click must not land on to count as a click on empty space: these do their own job. */
+const INTERACTIVE = 'a, button, input, select, textarea, label, summary, video, audio, [role="button"], [contenteditable="true"]';
+
+/** True while the text of one of the item's media files is being made (see `GET /api/media-text/status` for `queued`). */
+const textPending = (item: Item | undefined) => !!item?.media.some((m) => m.extract_status === 'queued');
+
 function Heading({ children }: { children: ReactNode }) {
   return <h3 className="mb-1.5 text-sm font-semibold text-ink-2">{children}</h3>;
 }
@@ -56,8 +63,32 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
   const why = useWhyUnavailable();
   const hint = useHint();
   // The list's copy shows at once; the detail (thread, media text) replaces it when it arrives.
-  const query = useQuery({ queryKey: ['item', id], queryFn: () => api<Item>(`/api/items/${id}`), placeholderData: () => getState().pageItems.get(id) });
+  // While media text is queued the item is asked for again every few seconds, so the text shows by itself; it stops at done or failed.
+  const query = useQuery({ queryKey: ['item', id], queryFn: () => api<Item>(`/api/items/${id}`), placeholderData: () => getState().pageItems.get(id), refetchInterval: (q) => (textPending(q.state.data) ? MEDIA_TEXT_POLL_MS : false) });
   const item = query.data;
+  const working = textPending(item);
+  const failed = !!item?.media.some((m) => m.extract_status === 'failed');
+  // The run's state: whether the server is on the queue at all, and why a file failed (kept for the last run only).
+  const run = useQuery({
+    // `working` is in the key so the state is asked for once more when the wait ends: a failure's reason may be newer than the last poll.
+    queryKey: ['media-text-status', working],
+    queryFn: () => api<{ running: boolean; job: { errors?: Record<string, string> } | null }>('/api/media-text/status'),
+    enabled: caps.mediaStatus && (working || failed),
+    staleTime: 0,
+    refetchInterval: working ? MEDIA_TEXT_POLL_MS : false,
+  }).data;
+
+  // A click on empty space of the page closes the reader. A card switches the reader to that post and a control
+  // does its own job; the sidebar, dialogs and toasts are not part of the page. Finishing a text selection is not a click.
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as Element;
+      if (getState().overlay || !target.closest?.('#page') || target.closest(`[data-focus-id], ${INTERACTIVE}`) || window.getSelection()?.toString()) return;
+      onClose();
+    };
+    document.addEventListener('click', onClick);
+    return () => document.removeEventListener('click', onClick);
+  }, [onClose]);
   const thread = (item?.thread_items ?? []).length > 1 ? item!.thread_items! : null;
   // A reply whose parent is held (and is not already part of a shown thread) is read under that parent.
   const parentId = !thread ? (item?.reply_to?.item_id ?? null) : null;
@@ -68,9 +99,6 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
   return (
     <aside data-drawer aria-label="Reader" className="fixed inset-y-0 right-0 z-30 flex w-full sm:w-(--drawer-w) flex-col border-l border-line bg-surface shadow-pop">
       <div className="flex items-center gap-0.5 border-b border-line px-2 py-1.5">
-        <button className={iconButton} onClick={onClose} title={hint('Close', 'escape')} aria-label="Close the reader">
-          <X size={17} />
-        </button>
         <button className={iconButton} onClick={() => runAction('move.prev')} title={hint('Previous item', 'move.prev')} aria-label="Previous item">
           <ChevronUp size={17} />
         </button>
@@ -99,6 +127,11 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
             )}
           </>
         )}
+        {/* Set apart from the actions on the item, at the far right where a panel's close is looked for. */}
+        <span className="mx-1 h-5 w-px bg-line" />
+        <button className={iconButton} onClick={onClose} title={hint('Close', 'escape')} aria-label="Close the reader">
+          <X size={17} />
+        </button>
       </div>
 
       <div className="flex-1 space-y-6 overflow-y-auto px-5 py-4">
@@ -191,6 +224,20 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
                           </button>
                         )}
                       </div>
+                      {m.extract_status === 'queued' &&
+                        (run && !run.running ? (
+                          <p role="status" className="mt-2 text-ink-3">Waiting in the queue; the server is not working on it right now.</p>
+                        ) : (
+                          <p role="status" className="mt-2 flex items-center gap-1.5 text-ink-3">
+                            <RefreshCw size={12} aria-hidden className="animate-spin" />
+                            Working… the text appears here when it is ready.
+                          </p>
+                        ))}
+                      {m.extract_status === 'failed' && !m.extract_text && (
+                        <p className="mt-2 text-danger">
+                          The text could not be made{run?.job?.errors?.[m.id] ? `: ${run.job.errors[m.id]}` : '.'}
+                        </p>
+                      )}
                       {m.extract_text && <p className="mt-2 max-h-60 overflow-y-auto whitespace-pre-wrap text-ink">{m.extract_text}</p>}
                     </li>
                   ))}

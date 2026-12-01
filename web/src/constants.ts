@@ -69,6 +69,8 @@ export const PIPELINE_HISTORY_MAX = 50;
 export const X_API_SYNC_SOURCE = 'x_api';
 /** A media-text run estimated above this (USD) does not put the keyboard focus on Start. */
 export const MEDIA_TEXT_CAREFUL_USD = 1;
+/** How often the reader asks for an item again while the text of its media is being made. */
+export const MEDIA_TEXT_POLL_MS = 4000;
 /** How often the sidebar asks the server for sync status. */
 export const SYNC_POLL_MS = 60_000;
 /** How often the Archive page asks the extension for removal progress. */
