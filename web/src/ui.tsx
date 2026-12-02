@@ -3,11 +3,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Kbd } from '@/components/ui/kbd';
 import { useQuery } from '@tanstack/react-query';
-import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { AlertDialog, AlertDialogContent, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Field, FieldContent, FieldDescription, FieldLabel } from '@/components/ui/field';
 import { Switch } from '@/components/ui/switch';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { ApiError, keybindingsQuery, useIsDemo } from './api';
 import { PASSWORD_MIN_LENGTH } from './constants';
@@ -28,6 +29,24 @@ export function useBindings(): Bindings {
 export function useHint() {
   const bindings = useBindings();
   return (label: string, actionId: string) => `${label} (${formatKeys(bindings[actionId], IS_MAC)})`;
+}
+
+/**
+ * The tooltip of an icon button: what it does and the key that does it now. It wraps the
+ * control itself, shows on hover and on keyboard focus, and replaces a native `title`.
+ */
+export function Hint({ label, action, children }: { label: string; action: string; children: ReactElement<Record<string, unknown>> }) {
+  const bindings = useBindings();
+  return (
+    // Esc closes the tooltip and still reaches the page, so one press closes the drawer under a focused button as before.
+    <Tooltip onOpenChange={(open, details) => !open && details.reason === 'escape-key' && details.allowPropagation()}>
+      <TooltipTrigger render={children} />
+      <TooltipContent>
+        {label}
+        <Keys keys={bindings[action]} />
+      </TooltipContent>
+    </Tooltip>
+  );
 }
 
 export function Keys({ keys }: { keys: string }) {

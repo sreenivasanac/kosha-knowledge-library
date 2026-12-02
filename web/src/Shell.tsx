@@ -18,7 +18,7 @@ import { goQuery, hasDrawer, setSearch, validateLibrarySearch } from './nav';
 import { Overlays, Toasts } from './Overlays';
 import { quoteValue } from './query';
 import { openOverlay, setSidebarOpen, setState, toast, toastError, useStore } from './store';
-import { useHint } from './ui';
+import { Hint, useHint } from './ui';
 
 /** One sidebar row: label on the left, count on the right, highlighted when it is the current view. */
 function Row({ label, count, active, onClick, icon, title, depth = 0, children }: { label: string; count?: number | null; active?: boolean; onClick: () => void; icon?: ReactNode; title?: string; depth?: number; children?: ReactNode }) {
@@ -189,9 +189,9 @@ function Sidebar({ rail }: { rail: boolean }) {
           <PanelLeftOpen size={17} />
         </Button>
         {main.map((m) => (
-          <Button key={m.label} variant="ghost" className={cn('h-9 w-9 justify-center px-0', m.active && 'bg-accent text-primary')} aria-label={m.label} title={hint(m.label, m.action)} onClick={() => runAction(m.action)}>
+          <Hint key={m.label} label={m.label} action={m.action}><Button variant="ghost" className={cn('h-9 w-9 justify-center px-0', m.active && 'bg-accent text-primary')} aria-label={m.label} onClick={() => runAction(m.action)}>
             {m.icon}
-          </Button>
+          </Button></Hint>
         ))}
         <span className="flex-1" />
         <Button variant="ghost" className="h-9 w-9 justify-center px-0" aria-label="Settings" title="Settings" onClick={go('/settings')}>
@@ -302,9 +302,9 @@ function Sidebar({ rail }: { rail: boolean }) {
         <Button variant="ghost" className="px-2" onClick={go('/settings')} aria-current={location.pathname === '/settings' ? 'page' : undefined}>
           <Settings size={15} /> Settings
         </Button>
-        <Button variant="ghost" className="px-2" title={hint('Shortcuts', 'help')} aria-label="Keyboard shortcuts" onClick={() => runAction('help')}>
+        <Hint label={'Shortcuts'} action="help"><Button variant="ghost" className="px-2" aria-label="Keyboard shortcuts" onClick={() => runAction('help')}>
           <HelpCircle size={15} />
-        </Button>
+        </Button></Hint>
         <span className="flex-1" />
         <Button variant="ghost" className="px-2" title={`Sign out ${me?.email ?? ''}`} aria-label="Sign out" onClick={signOut}>
           <LogOut size={15} />

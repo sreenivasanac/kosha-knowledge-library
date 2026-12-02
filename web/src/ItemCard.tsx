@@ -11,7 +11,7 @@ import { goQuery, setSearch } from './nav';
 import { quoteValue } from './query';
 import { getState, openOverlay, setState, useStore } from './store';
 import { languageName, shownText } from './text';
-import { useHint } from './ui';
+import { Hint, useHint } from './ui';
 
 const SOURCE_GLYPH: Record<string, string> = { x: '𝕏', linkedin: 'in', youtube: 'YT', chrome: 'Ch', instagram: 'IG', gmail: 'M', web: 'W' };
 const SOURCE_NAME: Record<string, string> = { x: 'X', linkedin: 'LinkedIn', youtube: 'YouTube', web: 'the web' };
@@ -430,7 +430,6 @@ function SelectBox({ item, selected, show }: { item: Item; selected: boolean; sh
 
 function CardActions({ item }: { item: Item }) {
   const demo = useIsDemo();
-  const hint = useHint();
   const act = (id: string) => (e: MouseEvent) => {
     e.stopPropagation();
     focusItem(item.id, false);
@@ -439,24 +438,24 @@ function CardActions({ item }: { item: Item }) {
   const cls = 'grid h-7 w-7 place-items-center rounded text-ink-3 hover:bg-sunken hover:text-ink';
   return (
     <span className="flex shrink-0 items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 group-data-[focused=true]:opacity-100 [@media(hover:none)]:opacity-100">
-      <button className={cls} title={hint(item.starred ? 'Unstar' : 'Star', 'item.star')} aria-label="Star" aria-pressed={item.starred} onClick={act('item.star')}>
+      <Hint label={item.starred ? 'Unstar' : 'Star'} action="item.star"><button className={cls} aria-label="Star" aria-pressed={item.starred} onClick={act('item.star')}>
         <Star size={15} className={item.starred ? 'fill-mark text-mark' : ''} />
-      </button>
-      <button className={cls} title={hint('Add a tag', 'item.tag')} aria-label="Add a tag" onClick={act('item.tag')}>
+      </button></Hint>
+      <Hint label={'Add a tag'} action="item.tag"><button className={cls} aria-label="Add a tag" onClick={act('item.tag')}>
         <Tag size={15} />
-      </button>
-      <button className={cls} title={hint(item.archived ? 'Restore from Archive' : 'Move to Archive', 'item.archive')} aria-label={item.archived ? 'Restore' : 'Archive'} onClick={act('item.archive')}>
+      </button></Hint>
+      <Hint label={item.archived ? 'Restore from Archive' : 'Move to Archive'} action="item.archive"><button className={cls} aria-label={item.archived ? 'Restore' : 'Archive'} onClick={act('item.archive')}>
         {item.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />}
-      </button>
+      </button></Hint>
       {item.archived && (
         <button className={`${cls} hover:text-danger`} disabled={demo} title={demo ? DEMO_UNAVAILABLE : 'Delete permanently'} aria-label="Delete permanently" onClick={(e) => (e.stopPropagation(), deleteForever([item.id]))}>
           <Trash2 size={15} />
         </button>
       )}
       {item.url && (
-        <a className={cls} href={item.url} target="_blank" rel="noopener noreferrer" title={hint(`Open on ${sourceName(item.source)}`, 'item.openOriginal')} aria-label={`Open on ${sourceName(item.source)}`}>
+        <Hint label={`Open on ${sourceName(item.source)}`} action="item.openOriginal"><a className={cls} href={item.url} target="_blank" rel="noopener noreferrer" aria-label={`Open on ${sourceName(item.source)}`}>
           <ExternalLink size={15} />
-        </a>
+        </a></Hint>
       )}
     </span>
   );

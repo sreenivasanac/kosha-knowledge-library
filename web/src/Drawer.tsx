@@ -14,7 +14,7 @@ import { Engagement, ItemFull, SourceIcon, TagRow } from './ItemCard';
 import { setSearch } from './nav';
 import { getState, openOverlay, toastError, useStore } from './store';
 import { languageName, summaryParts } from './text';
-import { ErrorNote, useHint } from './ui';
+import { ErrorNote, Hint, useHint } from './ui';
 
 /** The last `n` press the note field answered (see `noteFocus` in the store). */
 let noteFocusHandled = 0;
@@ -136,39 +136,39 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
   return (
     <aside data-drawer aria-label="Reader" className="fixed inset-y-0 right-0 z-30 flex w-full sm:w-(--drawer-w) flex-col border-l border-line bg-surface shadow-pop">
       <div className="flex items-center gap-0.5 border-b border-line px-2 py-1.5">
-        <button className={iconButton} onClick={() => runAction('move.prev')} title={hint('Previous item', 'move.prev')} aria-label="Previous item">
+        <Hint label={'Previous item'} action="move.prev"><button className={iconButton} onClick={() => runAction('move.prev')} aria-label="Previous item">
           <ChevronUp size={17} />
-        </button>
-        <button className={iconButton} onClick={() => runAction('move.next')} title={hint('Next item', 'move.next')} aria-label="Next item">
+        </button></Hint>
+        <Hint label={'Next item'} action="move.next"><button className={iconButton} onClick={() => runAction('move.next')} aria-label="Next item">
           <ChevronDown size={17} />
-        </button>
+        </button></Hint>
         <span className="flex-1" />
         {item && (
           <>
-            <button className={iconButton} aria-pressed={item.starred} title={hint(item.starred ? 'Unstar' : 'Star', 'item.star')} aria-label="Star" onClick={() => void bulk([item.id], { starred: !item.starred }, item.starred ? 'Unstarred' : 'Starred')}>
+            <Hint label={item.starred ? 'Unstar' : 'Star'} action="item.star"><button className={iconButton} aria-pressed={item.starred} aria-label="Star" onClick={() => void bulk([item.id], { starred: !item.starred }, item.starred ? 'Unstarred' : 'Starred')}>
               <Star size={16} className={item.starred ? 'fill-mark text-mark' : ''} />
-            </button>
-            <button className={iconButton} aria-pressed={item.read} title={hint(item.read ? 'Mark unread' : 'Mark read', 'item.read')} aria-label="Read" onClick={() => void bulk([item.id], { read: !item.read }, item.read ? 'Marked unread' : 'Marked read')}>
+            </button></Hint>
+            <Hint label={item.read ? 'Mark unread' : 'Mark read'} action="item.read"><button className={iconButton} aria-pressed={item.read} aria-label="Read" onClick={() => void bulk([item.id], { read: !item.read }, item.read ? 'Marked unread' : 'Marked read')}>
               <CircleCheck size={16} className={item.read ? 'text-ok' : ''} />
-            </button>
-            <button className={iconButton} title={hint('Add a tag', 'item.tag')} aria-label="Add a tag" onClick={() => openOverlay({ kind: 'picker', mode: 'add', ids: [item.id] })}>
+            </button></Hint>
+            <Hint label={'Add a tag'} action="item.tag"><button className={iconButton} aria-label="Add a tag" onClick={() => openOverlay({ kind: 'picker', mode: 'add', ids: [item.id] })}>
               <Tag size={16} />
-            </button>
-            <button className={iconButton} title={hint(item.archived ? 'Restore' : 'Move to Archive', 'item.archive')} aria-label={item.archived ? 'Restore' : 'Archive'} onClick={() => setArchived([item.id], !item.archived)}>
+            </button></Hint>
+            <Hint label={item.archived ? 'Restore' : 'Move to Archive'} action="item.archive"><button className={iconButton} aria-label={item.archived ? 'Restore' : 'Archive'} onClick={() => setArchived([item.id], !item.archived)}>
               {item.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}
-            </button>
+            </button></Hint>
             {item.url && (
-              <a className={iconButton} href={item.url} target="_blank" rel="noopener noreferrer" title={hint('Open the original', 'item.openOriginal')} aria-label="Open the original">
+              <Hint label={'Open the original'} action="item.openOriginal"><a className={iconButton} href={item.url} target="_blank" rel="noopener noreferrer" aria-label="Open the original">
                 <ExternalLink size={16} />
-              </a>
+              </a></Hint>
             )}
           </>
         )}
         {/* Set apart from the actions on the item, at the far right where a panel's close is looked for. */}
         <span className="mx-1 h-5 w-px bg-line" />
-        <button className={iconButton} onClick={onClose} title={hint('Close', 'escape')} aria-label="Close the reader">
+        <Hint label={'Close'} action="escape"><button className={iconButton} onClick={onClose} aria-label="Close the reader">
           <X size={17} />
-        </button>
+        </button></Hint>
       </div>
 
       <div className="flex-1 space-y-6 overflow-y-auto px-5 py-4">

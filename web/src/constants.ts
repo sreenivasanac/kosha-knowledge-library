@@ -52,6 +52,8 @@ export const SEARCH_DEBOUNCE_MS = 250;
 /** A second key of a sequence such as `g a` must follow within this time. */
 export const SEQUENCE_TIMEOUT_MS = 1200;
 export const TOAST_MS = 6000;
+/** How long the pointer rests on a control before its tooltip shows. */
+export const TOOLTIP_DELAY_MS = 400;
 export const RECENT_SEARCHES_MAX = 8;
 /** A match excerpt is shown on a card only when the body is longer than this (the match may be below the fold). */
 export const CLAMP_CHARS = 420;

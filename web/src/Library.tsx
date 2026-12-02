@@ -16,7 +16,7 @@ import { goQuery, setSearch, withDefaults, type LibrarySearch } from './nav';
 import { hasToken, quoteValue, toggleToken } from './query';
 import { FilterChips, SearchBar } from './SearchBar';
 import { getState, openOverlay, setState, useStore } from './store';
-import { ErrorNote, useHint } from './ui';
+import { ErrorNote, Hint, useHint } from './ui';
 
 /** The server's notice codes in words; anything else it sends is shown as it is. */
 const NOTICE_TEXT: Record<string, string> = {
@@ -113,10 +113,10 @@ function BulkBar({ archived }: { archived: boolean }) {
   const total = useStore((s) => s.total);
   const hint = useHint();
   const button = (label: string, action: string, icon: ReactNode) => (
-    <Button variant="ghost" className="h-8 px-2" title={hint(label, action)} onClick={() => runAction(action)}>
+    <Hint label={label} action={action}><Button variant="ghost" className="h-8 px-2" onClick={() => runAction(action)}>
       {icon}
       <span className="max-lg:sr-only">{label}</span>
-    </Button>
+    </Button></Hint>
   );
   return (
     // On a phone the bar is fixed at the bottom; on a desktop it takes the toolbar's place, so nothing moves.
@@ -162,7 +162,6 @@ function BulkBar({ archived }: { archived: boolean }) {
 function Toolbar({ s, total }: { s: ReturnType<typeof withDefaults>; total: number | undefined }) {
   const caps = useCapabilities();
   const why = useWhyUnavailable();
-  const hint = useHint();
   const views: [View, string, ReactNode][] = [
     ['list', 'List view', <List size={15} />],
     ['grid', 'Grid view', <LayoutGrid size={15} />],
@@ -190,9 +189,9 @@ function Toolbar({ s, total }: { s: ReturnType<typeof withDefaults>; total: numb
       </NativeSelect>
       <div role="radiogroup" aria-label="Layout" className="flex shrink-0 rounded-md border border-line bg-surface p-0.5">
         {views.map(([view, label, icon]) => (
-          <button key={view} role="radio" aria-checked={s.view === view} aria-label={label} title={hint(label, `view.${view}`)} onClick={() => setSearch({ view })} className={`grid h-7 w-7 place-items-center rounded ${s.view === view ? 'bg-accent text-primary' : 'text-ink-2 hover:text-ink'}`}>
+          <Hint key={view} label={label} action={`view.${view}`}><button role="radio" aria-checked={s.view === view} aria-label={label} onClick={() => setSearch({ view })} className={`grid h-7 w-7 place-items-center rounded ${s.view === view ? 'bg-accent text-primary' : 'text-ink-2 hover:text-ink'}`}>
             {icon}
-          </button>
+          </button></Hint>
         ))}
       </div>
     </div>
@@ -207,14 +206,13 @@ function pageWindow(page: number, pages: number): (number | null)[] {
 }
 
 function Pagination({ page, pages, size, view }: { page: number; pages: number; size: number; view: View }) {
-  const hint = useHint();
   const go = (p: number) => setSearch({ page: p, item: undefined });
   return (
     <nav aria-label="Pages" className={`flex flex-wrap items-center gap-x-4 gap-y-2 py-4 text-sm ${view === 'grid' ? '' : view === 'compact' ? 'mx-auto max-w-[1100px]' : COLUMN}`}>
       <div className="flex items-center gap-1">
-        <Button variant="outline" className="px-2" disabled={page <= 1} onClick={() => go(page - 1)} title={hint('Previous page', 'page.prev')} aria-label="Previous page">
+        <Hint label={'Previous page'} action="page.prev"><Button variant="outline" className="px-2" disabled={page <= 1} onClick={() => go(page - 1)} aria-label="Previous page">
           <ChevronLeft size={15} />
-        </Button>
+        </Button></Hint>
         {pageWindow(page, pages).map((p, i) =>
           p == null ? (
             <span key={`gap${i}`} className="px-1 text-ink-3">
@@ -226,9 +224,9 @@ function Pagination({ page, pages, size, view }: { page: number; pages: number; 
             </button>
           ),
         )}
-        <Button variant="outline" className="px-2" disabled={page >= pages} onClick={() => go(page + 1)} title={hint('Next page', 'page.next')} aria-label="Next page">
+        <Hint label={'Next page'} action="page.next"><Button variant="outline" className="px-2" disabled={page >= pages} onClick={() => go(page + 1)} aria-label="Next page">
           <ChevronRight size={15} />
-        </Button>
+        </Button></Hint>
       </div>
       <form
         className="flex items-center gap-2 text-ink-2"

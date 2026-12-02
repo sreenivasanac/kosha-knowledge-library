@@ -3,6 +3,8 @@ import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { createRootRoute, createRoute, createRouter, Link, Outlet, redirect, RouterProvider, useLocation, useNavigate } from '@tanstack/react-router';
 import { StrictMode, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { TOOLTIP_DELAY_MS } from './constants';
 import { capabilitiesQuery, hasSessionHint, meQuery, publicConfigQuery, queryClient, setMe } from './api';
 import { AskPage } from './AskPage';
 import { Login, Reset, Setup, Signup } from './AuthPages';
@@ -135,7 +137,10 @@ declare module '@tanstack/react-router' {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      {/* One provider for every tooltip: a short wait before the first, none when moving on to the next. */}
+      <TooltipProvider delay={TOOLTIP_DELAY_MS}>
+        <RouterProvider router={router} />
+      </TooltipProvider>
     </QueryClientProvider>
   </StrictMode>,
 );
