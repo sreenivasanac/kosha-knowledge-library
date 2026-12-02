@@ -92,7 +92,8 @@ export function Modal({ label, children, className, alert }: { label: string; ch
         // The field or main button is what should have the focus, not the Close button that comes first.
         initialFocus={() => popup.current?.querySelector<HTMLElement>('[data-autofocus]') ?? true}
         {...(alert ? {} : { showCloseButton: false })}
-        className={cn('top-[10vh] block max-h-[80vh] w-[min(40rem,calc(100vw-1.5rem))] max-w-none! translate-y-0 overflow-hidden border border-line bg-surface p-0 text-base text-ink shadow-pop ring-0', className)}
+        // A column (and a form inside it likewise), so a dialog's body can be the one part that scrolls while its header and footer stay in view.
+        className={cn('top-[10vh] flex max-h-[80vh] flex-col [&>form]:flex [&>form]:min-h-0 [&>form]:flex-1 [&>form]:flex-col w-[min(40rem,calc(100vw-1.5rem))] max-w-none! translate-y-0 overflow-hidden border border-line bg-surface p-0 text-base text-ink shadow-pop ring-0', className)}
       >
         <Title className="sr-only">{label}</Title>
         {children}

@@ -23,14 +23,14 @@ import { ErrorNote, Keys, Modal, Unavailable, useBindings, useHint } from './ui'
 function Frame({ title, children, footer }: { title: string; children: ReactNode; footer?: ReactNode }) {
   return (
     <>
-      <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
+      <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-2.5">
         <h2 className="font-semibold">{title}</h2>
         <Button variant="ghost" type="button" className="h-7 w-7 justify-center px-0" aria-label="Close" onClick={closeOverlay}>
           <X size={15} />
         </Button>
       </div>
-      <div className="max-h-[72vh] space-y-3 overflow-y-auto px-4 py-3">{children}</div>
-      {footer && <div className="flex justify-end gap-2 border-t border-line px-4 py-2.5">{footer}</div>}
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">{children}</div>
+      {footer && <div className="flex shrink-0 justify-end gap-2 border-t border-line px-4 py-2.5">{footer}</div>}
     </>
   );
 }

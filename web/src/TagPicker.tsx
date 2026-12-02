@@ -131,7 +131,8 @@ export function TagPicker({ mode, ids }: { mode: 'add' | 'remove'; ids: number[]
           <CommandEmpty>{mode === 'remove' ? 'No tag on the selection matches.' : 'No tags yet. Type a name to create the first one.'}</CommandEmpty>
           <CommandGroup>
             {rows.map((r) => (
-              <CommandItem key={valueOf(r)} value={valueOf(r)} onPointerMove={() => justAdded != null && setJustAdded(null)} onSelect={() => !busy && void (r.kind === 'current' && !partial(r) ? (mode === 'remove' ? remove(r) : undefined) : add(r))}>
+              <CommandItem key={valueOf(r)} value={valueOf(r)} // Capture phase: cmdk sets its own onPointerMove on the item and would replace a plain one.
+              onPointerMoveCapture={() => justAdded != null && setJustAdded(null)} onSelect={() => !busy && void (r.kind === 'current' && !partial(r) ? (mode === 'remove' ? remove(r) : undefined) : add(r))}>
                 {r.kind === 'create' ? (
                   <>
                     <Plus aria-hidden className="text-primary" />

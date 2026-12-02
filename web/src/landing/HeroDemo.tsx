@@ -81,7 +81,7 @@ export function HeroDemo() {
     if (m) setMode(m);
   };
   const result = searchSample(query, mode);
-  const example = EXAMPLES.find((e) => e.query === query.trim().toLowerCase() && e.mode === mode);
+  const example = EXAMPLES.find((e) => e.query.toLowerCase() === query.trim().toLowerCase() && e.mode === mode);
   const chips = tokenize(query).filter((t) => t.kind === 'qualifier' || t.kind === 'tag');
   const activeTag = chips.find((t) => t.kind === 'tag')?.value?.toLowerCase();
 
@@ -104,7 +104,11 @@ export function HeroDemo() {
             className="h-full min-w-0 flex-1 bg-transparent font-mono text-[max(16px,0.867rem)] placeholder:text-ink-3 sm:text-sm"
           />
         </label>
-        <ToggleGroup aria-label="Search mode" value={[mode]} onValueChange={(v) => v[0] && setMode(v[0] as Mode)} variant="outline" size="sm" spacing={0}>
+        <ToggleGroup aria-label="Search mode" value={[mode]} onValueChange={(v) => {
+            if (!v[0]) return;
+            touched.current = true; // a mode the visitor chose is not overwritten by the example typing itself
+            setMode(v[0] as Mode);
+          }} variant="outline" size="sm" spacing={0}>
           {MODES.map((m) => (
             <ToggleGroupItem key={m} value={m} className="px-2.5 max-sm:min-h-11 max-sm:px-3.5">
               {MODE_LABEL[m]}

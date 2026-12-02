@@ -66,7 +66,7 @@ export interface Example {
 export const EXAMPLES: Example[] = [
   { label: 'By meaning', query: 'why agents forget what you told them', mode: 'semantic', note: 'No post uses these words. The first result says “lose the thread”. Switch to Keyword and it finds nothing.' },
   { label: 'Inside a video', query: 'sunset behind a temple tower', mode: 'hybrid', note: 'The post only says “Evening in Madurai”. The match is in what Kosha wrote from its video.' },
-  { label: 'Qualifiers', query: 'from:maya has:video', mode: 'keyword', note: 'Filters work as in Gmail: author, media, tag, date, likes.' },
+  { label: 'Qualifiers', query: 'from:maya has:video', mode: 'keyword', note: 'Filters work as in Gmail. This sample knows author, media, tag, source and likes; the app has many more.' },
   { label: 'Tag and numbers', query: '#AI/RAG likes:>500', mode: 'keyword', note: 'A tag includes everything beneath it. Numbers take comparisons.' },
 ];
 
