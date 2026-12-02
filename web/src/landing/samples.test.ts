@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { EXAMPLES, SAMPLE_POSTS, searchSample, tagCount } from './samples';
 
-const ids = (q: string) => searchSample(q).posts.map((p) => p.id);
+const ids = (q: string, mode?: Parameters<typeof searchSample>[1]) => searchSample(q, mode).posts.map((p) => p.id);
 
 test('qualifiers narrow the sample', () => {
   expect(ids('from:maya has:video')).toEqual([1, 3]);
@@ -10,18 +10,23 @@ test('qualifiers narrow the sample', () => {
   expect(ids('')).toHaveLength(SAMPLE_POSTS.length);
 });
 
-test('words match the post and the text made from its media', () => {
-  expect(ids('recall')).toEqual([11]);
-  expect(ids('temple')).toEqual([5]);
+test('keyword needs every word, in the post or in the text made from its media', () => {
+  expect(ids('recall', 'keyword')).toEqual([11]);
+  expect(ids('sunset', 'keyword')).toEqual([5]);
+  expect(ids('sunset behind a temple tower', 'keyword')).toEqual([5]);
+  expect(searchSample('quantum gravity', 'keyword')).toMatchObject({ noWords: true, posts: [] });
 });
 
-test('every example returns something, and a meaning example returns its stored posts', () => {
-  for (const e of EXAMPLES) expect(searchSample(e.query).posts.length).toBeGreaterThan(0);
-  expect(searchSample(EXAMPLES[0].query)).toMatchObject({ byMeaning: true });
+test('the three modes differ on a question no post words the same way', () => {
+  const q = EXAMPLES[0].query;
+  expect(ids(q, 'keyword')).toEqual([]);
+  expect(ids(q, 'semantic')[0]).toBe(1);
+  expect(ids(q, 'hybrid')[0]).toBe(1);
+  expect(searchSample(q, 'semantic').byMeaning.has(1)).toBe(true);
 });
 
-test('free text with no match is left to the server', () => {
-  expect(searchSample('quantum gravity')).toMatchObject({ needsServer: true, posts: [] });
+test('every example returns something in its own mode', () => {
+  for (const e of EXAMPLES) expect(searchSample(e.query, e.mode).posts.length).toBeGreaterThan(0);
 });
 
 test('a tag counts what sits beneath it', () => {

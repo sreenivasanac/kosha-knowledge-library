@@ -56,7 +56,7 @@ function Code({ children, label, reply }: { children: string; label: string; rep
     <figure className="overflow-hidden rounded-lg border border-line bg-sunken">
       <figcaption className="flex items-center justify-between border-b border-line py-1 pl-3 pr-1 text-xs text-ink-2">
         {label}
-        <Button variant="ghost" size="xs" className="text-primary" onClick={() => navigator.clipboard.writeText(children).then(() => setCopied(true), () => undefined)}>
+        <Button variant="ghost" size="xs" aria-label={`Copy: ${label}`} className="text-primary max-sm:min-h-11 max-sm:px-3" onClick={() => navigator.clipboard.writeText(children).then(() => setCopied(true), () => undefined)}>
           {copied ? 'Copied' : 'Copy'}
         </Button>
       </figcaption>
@@ -137,17 +137,17 @@ function OrganiseVisual() {
           <div className="mt-3 flex min-h-8 items-center gap-2">
             {state === 'proposed' ? (
               <>
-                <Button size="sm" onClick={() => setState('approved')}>
+                <Button size="sm" className="max-sm:min-h-11 max-sm:px-3.5" onClick={() => setState('approved')}>
                   <Check data-icon="inline-start" /> Approve
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => setState('rejected')}>
+                <Button size="sm" variant="outline" className="max-sm:min-h-11 max-sm:px-3.5" onClick={() => setState('rejected')}>
                   <X data-icon="inline-start" /> Reject
                 </Button>
               </>
             ) : (
               <p aria-live="polite" className="text-sm text-ink-2">
                 {state === 'approved' ? 'Approved. It is now a tag like any other.' : 'Rejected. It is remembered, so it is not proposed again.'}{' '}
-                <button className="text-primary hover:underline" onClick={() => setState('proposed')}>
+                <button className="text-primary hover:underline max-sm:min-h-11" onClick={() => setState('proposed')}>
                   Undo
                 </button>
               </p>
@@ -156,16 +156,19 @@ function OrganiseVisual() {
         </div>
       </div>
       <div className="border-t border-line">
-        <p className="border-b border-line bg-sunken/60 px-4 py-2 font-mono text-xs text-ink-2">jev "Does this post report measured results for retrieval or search?"</p>
+        <p className="border-b border-line bg-sunken/60 px-4 py-2 text-xs text-ink-2">
+          The yes/no check (<code className="font-mono">jev</code>) asks of each post: <span className="font-mono">"Does this post report measured results for retrieval or search?"</span>
+        </p>
         <ul className="divide-y divide-line text-sm">
           {CHECKS.map((c) => {
-            const verdict = c.score >= CONFIDENT ? 'Filed' : c.score >= DOUBTFUL ? 'Shown to you' : 'Left out';
+            // A rejected tag files nothing; a proposed one shows what it would do.
+            const verdict = state === 'rejected' ? 'Not filed' : c.score >= CONFIDENT ? 'Filed' : c.score >= DOUBTFUL ? 'Shown to you' : 'Left out';
             return (
               <li key={c.text} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-4 py-2.5">
                 <span className="truncate text-ink-2">{c.text}</span>
                 <span className="flex items-center gap-2.5 text-xs">
                   <span className="font-mono tabular-nums text-ink">{c.score.toFixed(2)}</span>
-                  <span className={`w-[5.5rem] font-medium ${c.score >= CONFIDENT ? 'text-ok' : c.score >= DOUBTFUL ? 'text-ink' : 'text-ink-3'}`}>{verdict}</span>
+                  <span className={`w-[5.5rem] font-medium ${state === 'rejected' ? 'text-ink-3' : c.score >= CONFIDENT ? 'text-ok' : c.score >= DOUBTFUL ? 'text-ink' : 'text-ink-3'}`}>{verdict}</span>
                 </span>
               </li>
             );
@@ -180,17 +183,20 @@ function OrganiseVisual() {
 const LAYERS: { name: string; query: string; left: string; note: string }[] = [
   { name: 'Qualifiers', query: 'from:maya,tomas after:2026-01 has:video', left: '412 posts', note: 'Exact filters, in SQL.' },
   { name: 'Keyword + meaning', query: 'chunk size and recall', left: 'best 50', note: 'Two rankings, merged.' },
-  { name: 'Yes/no check', query: 'jev "does it report a measured result?" >= 0.9', left: '9 posts', note: 'Each one read and judged.' },
+  { name: 'Yes/no check', query: '"does it report a measured result?"', left: '9 posts', note: 'Each one read and judged.' },
   { name: 'Ask', query: 'What chunk size worked best, and for whom?', left: '1 answer, 4 citations', note: 'Sentences, each linked to its post.' },
 ];
 function SearchVisual() {
   return (
     <ol className="overflow-hidden rounded-xl border border-line bg-surface">
       {LAYERS.map((l, i) => (
-        <li key={l.name} className="grid gap-x-4 gap-y-1 border-line px-4 py-3.5 not-last:border-b sm:grid-cols-[9.5rem_minmax(0,1fr)_auto] sm:items-baseline" style={{ paddingLeft: `calc(1rem + ${i} * 0.75rem)` }}>
-          <span className="text-sm font-semibold">{l.name}</span>
+        <li key={l.name} className="grid gap-x-4 gap-y-1 border-line px-4 py-3.5 not-last:border-b sm:grid-cols-[9.5rem_minmax(0,1fr)_auto] sm:items-baseline">
+          <span className="text-sm font-semibold">
+            <span className="mr-2 font-mono font-normal text-ink-3">{i + 1}</span>
+            {l.name}
+          </span>
           <span className="min-w-0">
-            <span className="block truncate font-mono text-[0.8rem] text-primary">{l.query}</span>
+            <span className="block break-words font-mono text-[0.8rem] text-primary">{l.query}</span>
             <span className="block text-xs text-ink-3">{l.note}</span>
           </span>
           <span className="text-sm tabular-nums text-ink-2 sm:text-right">{l.left}</span>
@@ -221,7 +227,7 @@ function MediaVisual() {
       </div>
       <dl className="border-t border-line bg-sunken/60 px-4 py-3 text-sm">
         <dt className="text-xs text-ink-3">What Kosha wrote from the video</dt>
-        <dd className="mt-1">The sun setting directly behind the tower of a large temple, filmed from a rooftop. No speech; street sounds and a bell.</dd>
+        <dd className="mt-1">A sunset filmed from a rooftop: the sun goes down directly behind the tower of a large temple. Nothing is said.</dd>
         <dt className="mt-3 text-xs text-ink-3">Key terms</dt>
         <dd className="mt-1 flex flex-wrap gap-1.5">
           {['Madurai', 'temple tower', 'sunset', 'rooftop'].map((t) => (
@@ -358,7 +364,8 @@ export function Landing() {
             <div>
               <h2 className="display text-3xl leading-tight">{KEYBOARD.title}</h2>
               <Points items={KEYBOARD.points} />
-              <div className="mt-6 rounded-lg border border-line bg-bg p-4">
+              {/* Keys a phone cannot press are left out there. */}
+              <div className="mt-6 rounded-lg border border-line bg-bg p-4 max-sm:hidden">
                 <KeyTour ids={LANDING_KEYS} />
               </div>
             </div>
@@ -369,11 +376,12 @@ export function Landing() {
           <h2 className="display text-[clamp(1.9rem,3.4vw,2.75rem)] leading-[1.08]">{COMPARE.title}</h2>
           <p className="mt-3 max-w-prose text-ink-2">These are good products, and two of them do more than {APP_NAME} on phones. Here is where each one stands.</p>
           {/* The table scrolls sideways inside its own box on a narrow screen; the page does not. */}
-          <div className="mt-8 overflow-hidden rounded-xl border border-line bg-surface">
+          <div role="region" aria-label="Comparison table" tabIndex={0} className="mt-8 overflow-x-auto rounded-xl border border-line bg-surface [&>[data-slot=table-container]]:overflow-visible">
             <Table className="min-w-[56rem] text-sm">
+              <caption className="sr-only">{APP_NAME} compared with Karakeep, Raindrop, Dewey and Tweetsmash</caption>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-44" />
+                  <TableHead className="sticky left-0 z-10 w-36 bg-surface sm:w-44" />
                   {COMPARE.columns.map((c, i) => (
                     <TableHead key={c} scope="col" className={`px-3 align-bottom font-semibold text-ink ${i === 0 ? 'bg-accent text-primary' : ''}`}>
                       {c}
@@ -384,7 +392,7 @@ export function Landing() {
               <TableBody>
                 {COMPARE.rows.map(([label, ...cells]) => (
                   <TableRow key={label} className="hover:bg-transparent">
-                    <TableHead scope="row" className="h-auto whitespace-normal px-3 py-3 align-top font-medium text-ink">
+                    <TableHead scope="row" className="sticky left-0 z-10 h-auto whitespace-normal border-r border-line bg-surface px-3 py-3 align-top font-medium text-ink">
                       {label}
                     </TableHead>
                     {cells.map((cell, i) => (
@@ -400,7 +408,7 @@ export function Landing() {
           <p className="mt-3 text-xs text-ink-3">{COMPARE.note}</p>
         </section>
 
-        <section className="border-y border-line bg-accent">
+        <section className="border-y border-line bg-surface">
           <div className={`${wrap} grid items-center gap-x-14 gap-y-8 py-16 lg:grid-cols-12`}>
             <div className="lg:col-span-7">
               <h2 className="display text-[clamp(1.9rem,3.4vw,2.75rem)] leading-[1.08]">{OWNERSHIP.title}</h2>
@@ -412,7 +420,7 @@ export function Landing() {
             </div>
             <picture className="lg:col-span-5">
               <source srcSet="/landing/catalogue.webp" type="image/webp" />
-              <img src="/landing/catalogue.jpg" alt="An engraving of a library card catalogue with one drawer open and a ribbon hanging from it" width={960} height={780} loading="lazy" decoding="async" className="mx-auto h-auto w-full max-w-md rounded-lg outline -outline-offset-1 outline-black/10" />
+              <img src="/landing/catalogue.jpg" alt="An engraving of a library card catalogue with one drawer open and a ribbon hanging from it" width={960} height={780} loading="lazy" decoding="async" className="mx-auto h-auto w-full max-w-md rounded-lg outline -outline-offset-1 outline-black/10 dark:opacity-90" />
             </picture>
           </div>
         </section>
@@ -422,7 +430,7 @@ export function Landing() {
           <Accordion className="border-y border-line lg:col-span-7">
             {FAQ.map((f) => (
               <AccordionItem key={f.q} value={f.q} className="border-line">
-                <AccordionTrigger className="py-4 text-base">{f.q}</AccordionTrigger>
+                <AccordionTrigger className="items-center py-4 text-base hover:no-underline">{f.q}</AccordionTrigger>
                 <AccordionContent className="max-w-prose pb-4 text-[0.933rem] text-ink-2">{f.a}</AccordionContent>
               </AccordionItem>
             ))}
@@ -466,20 +474,17 @@ export function Landing() {
             <Logo size={18} /> {APP_NAME}
           </span>
           <span>Made by {AUTHOR.name}</span>
-          <a className="hover:text-ink hover:underline" href={AUTHOR.github}>
+          <a className="py-3 hover:text-ink hover:underline" href={AUTHOR.github}>
             GitHub
           </a>
-          <a className="hover:text-ink hover:underline" href={AUTHOR.linkedin}>
+          <a className="py-3 hover:text-ink hover:underline" href={AUTHOR.linkedin}>
             LinkedIn
           </a>
-          <a className="hover:text-ink hover:underline" href={AUTHOR.x}>
+          <a className="py-3 hover:text-ink hover:underline" href={AUTHOR.x}>
             X
           </a>
           <span className="flex-1" />
-          <a className="hover:text-ink hover:underline" href={LINKS.repo}>
-            Source code
-          </a>
-          <a className="hover:text-ink hover:underline" href={LINKS.license}>
+          <a className="py-3 hover:text-ink hover:underline" href={LINKS.license}>
             {LICENSE_NAME} licence
           </a>
         </div>

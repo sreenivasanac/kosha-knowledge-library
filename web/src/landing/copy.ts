@@ -10,11 +10,11 @@ import { APP_NAME } from '../constants';
 export const HERO = {
   /** Two lines; the second is the one the page marks. */
   headline: ['Your bookmarks, organised', 'the way you would have.'],
-  sub: `${APP_NAME} reads every post, picture and video you save on X and LinkedIn and files it under the tags you would have chosen. Then find any of it by word, by meaning or by asking.`,
+  sub: `${APP_NAME} reads every post, picture and video you save on X and LinkedIn and files it into a tag tree you approve. Then find any of it by word, by meaning or by asking.`,
   primary: 'Try the demo',
   secondary: 'Self-host it',
   reassure: 'Free and open source. It runs on your server, and your posts stay there.',
-  demoCaption: 'A sample library of 12 invented posts, searched in your browser. Type your own query, or pick one.',
+  demoCaption: 'A sample library of 12 invented posts, searched in your browser. Meaning is imitated here with a short word list per post; the real search uses embeddings.',
 };
 
 /** The three things only Kosha does together; each becomes a section. */
@@ -35,7 +35,7 @@ export const PILLARS = [
     id: 'search',
     kicker: 'Search',
     title: 'Four ways to search, in one bar',
-    lead: 'Each is good at something the others miss. Kosha runs them inside one another instead of making you choose.',
+    lead: 'Each is good at something the others miss. Kosha narrows with qualifiers, ranks by words and meaning together, then checks and answers from what is left.',
     points: [
       'Qualifiers narrow first, as in Gmail: author, tag, media, date, language, likes, domain.',
       'Keyword and meaning are ranked together, so a post turns up even when it uses other words than you typed.',
@@ -46,7 +46,7 @@ export const PILLARS = [
   {
     id: 'agents',
     kicker: 'Agents',
-    title: 'Built for an agent to operate',
+    title: 'Built for an\u00a0agent to operate',
     lead: 'One MCP tool takes a pipeline, the way a shell takes a pipe. The work happens on the server; the agent reads counts and the few fields it asks for.',
     points: [
       'Search, judge, group, count and tag in one call. The agent never has to read your whole library to work on it.',

@@ -34,7 +34,7 @@ function Row({ post, why }: { post: SamplePost; why: boolean }) {
         </p>
         <p className="mt-0.5 text-sm text-ink-2">{post.text}</p>
         {post.media && (
-          <p className={`mt-1.5 flex gap-2 border-l-2 pl-2.5 text-[0.8rem] leading-snug ${why ? 'border-mark text-ink' : 'border-line text-ink-3'}`}>
+          <p className={`mt-1.5 flex gap-2 border-l-2 pl-2.5 text-[0.8rem] leading-snug ${why ? 'border-primary text-ink' : 'border-line text-ink-3'}`}>
             <Icon size={13} aria-hidden className="mt-0.5 shrink-0" />
             <span>
               <span className="sr-only">From the {post.type}: </span>
@@ -81,13 +81,13 @@ export function HeroDemo() {
     setQuery(q);
     if (m) setMode(m);
   };
-  const result = searchSample(query);
-  const example = EXAMPLES.find((e) => e.query === query.trim().toLowerCase());
+  const result = searchSample(query, mode);
+  const example = EXAMPLES.find((e) => e.query === query.trim().toLowerCase() && e.mode === mode);
   const chips = tokenize(query).filter((t) => t.kind === 'qualifier' || t.kind === 'tag');
   const activeTag = chips.find((t) => t.kind === 'tag')?.value?.toLowerCase();
 
   return (
-    <figure className="overflow-hidden rounded-xl border border-line bg-surface text-left shadow-pop">
+    <figure className="overflow-hidden rounded-xl border border-line bg-surface text-left">
       <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
         <label className="flex h-10 min-w-0 flex-1 basis-64 items-center gap-2 rounded-md border border-line bg-bg px-3 focus-within:border-primary focus-within:outline-2 focus-within:outline-accent">
           <Search size={16} aria-hidden className="shrink-0 text-ink-3" />
@@ -100,12 +100,14 @@ export function HeroDemo() {
             spellCheck={false}
             autoCapitalize="off"
             autoCorrect="off"
-            className="h-full min-w-0 flex-1 bg-transparent font-mono text-[max(16px,0.867rem)] outline-none placeholder:text-ink-3 sm:text-sm"
+            // The label carries the focus ring; the global ring on the input itself is switched off here.
+            style={{ outline: 'none' }}
+            className="h-full min-w-0 flex-1 bg-transparent font-mono text-[max(16px,0.867rem)] placeholder:text-ink-3 sm:text-sm"
           />
         </label>
         <ToggleGroup aria-label="Search mode" value={[mode]} onValueChange={(v) => v[0] && setMode(v[0] as Mode)} variant="outline" size="sm" spacing={0}>
           {MODES.map((m) => (
-            <ToggleGroupItem key={m} value={m} className="px-2.5">
+            <ToggleGroupItem key={m} value={m} className="px-2.5 max-sm:min-h-11 max-sm:px-3.5">
               {MODE_LABEL[m]}
             </ToggleGroupItem>
           ))}
@@ -113,13 +115,13 @@ export function HeroDemo() {
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5 border-b border-line bg-sunken/60 px-3 py-2 text-xs">
-        <span className="mr-1 text-ink-3">Try</span>
+        <span className="mr-1 text-ink-2">Try</span>
         {EXAMPLES.map((e) => (
           <button
             key={e.query}
             aria-pressed={example === e}
             onClick={() => set(e.query, e.mode)}
-            className="rounded-full border border-line bg-surface px-2.5 py-1 font-medium text-ink-2 transition-colors hover:border-ink-3 hover:text-ink aria-pressed:border-primary aria-pressed:bg-accent aria-pressed:text-primary"
+            className="rounded-full border border-line bg-surface px-2.5 py-1 font-medium max-sm:min-h-11 max-sm:px-3.5 text-ink-2 transition-colors hover:border-ink-3 hover:text-ink aria-pressed:border-primary aria-pressed:bg-accent aria-pressed:text-primary"
           >
             {e.label}
           </button>
@@ -157,25 +159,25 @@ export function HeroDemo() {
                 {t.raw}
               </span>
             ))}
-            {result.byMeaning && (
+            {result.byMeaning.size > 0 && (
               <span className="flex items-center gap-1 text-ink">
-                <Sparkles size={12} aria-hidden className="text-mark" /> matched by meaning
+                <Sparkles size={12} aria-hidden className="text-primary" /> {result.byMeaning.size} by meaning
               </span>
             )}
             {example && <span className="basis-full text-ink-3 sm:basis-auto">{example.note}</span>}
           </p>
           {/* A fixed height, so the page below does not move as results change. */}
-          <ul className="h-[21.5rem] divide-y divide-line overflow-y-auto overscroll-contain">
+          <ul className="h-[21.5rem] divide-y divide-line overflow-y-auto overscroll-contain [mask-image:linear-gradient(to_bottom,black_calc(100%-2.5rem),transparent)]">
             <AnimatePresence initial={false} mode="popLayout">
               {result.posts.map((p) => (
                 <motion.li key={p.id} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 px-4 py-3" layout={!reduced} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}>
-                  <Row post={p} why={result.byMeaning} />
+                  <Row post={p} why={result.byMeaning.has(p.id) || (!!p.media && !!example)} />
                 </motion.li>
               ))}
             </AnimatePresence>
             {result.posts.length === 0 && (
               <li className="px-4 py-10 text-center text-sm text-ink-2">
-                {result.needsServer ? 'No sample post has those words. On a real library, search by meaning would look for posts that say it differently.' : 'Nothing in the sample matches those filters.'}
+                {result.noWords ? (mode === 'keyword' ? 'No sample post has all of those words. Try Meaning or Hybrid.' : 'Nothing in the sample is about that.') : 'Nothing in the sample matches those filters.'}
               </li>
             )}
           </ul>
