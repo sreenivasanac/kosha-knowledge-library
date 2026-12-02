@@ -7,6 +7,7 @@ import { api, invalidateLibrary, useCapabilities, useLists, type Media } from '.
 import { JEV_DEFAULT_THRESHOLD, JEV_EXAMPLE_QUESTION, MEDIA_TEXT_CAREFUL_USD } from './constants';
 import { usd } from './format';
 import { AlertDialogDescription } from '@/components/ui/alert-dialog';
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from '@/components/ui/command';
 import { ACTIONS, type Area } from './keymap';
 import { currentSearch, goQuery, pathname, setSearch, withDefaults } from './nav';
 import { quoteValue } from './query';
@@ -96,11 +97,9 @@ function Lists({ ids }: { ids: number[] }) {
   const caps = useCapabilities();
   const lists = useLists();
   const [text, setText] = useState('');
-  const [active, setActive] = useState(0);
   const shown = lists.filter((l) => l.name.toLowerCase().includes(text.trim().toLowerCase()));
   const canCreate = text.trim() && !lists.some((l) => l.name.toLowerCase() === text.trim().toLowerCase());
   const rows = [...shown.map((l) => ({ id: l.id as number | null, name: l.name, count: l.count })), ...(canCreate ? [{ id: null, name: text.trim(), count: undefined }] : [])];
-  const at = Math.min(active, Math.max(rows.length - 1, 0));
 
   async function add(row: (typeof rows)[number] | undefined) {
     if (!row) return;
@@ -121,34 +120,21 @@ function Lists({ ids }: { ids: number[] }) {
           <Unavailable what="Lists" />
         ) : (
           <>
-            <input
-              data-autofocus
-              aria-label="Find or name a list"
-              placeholder="Find a list, or type a new name"
-              value={text}
-              onChange={(e) => (setText(e.target.value), setActive(0))}
-              onKeyDown={(e) => {
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setActive((at + 1) % Math.max(rows.length, 1));
-                }
-                else if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setActive((at - 1 + rows.length) % Math.max(rows.length, 1));
-                }
-                else if (e.key === 'Enter') void add(rows[at]);
-              }}
-              className="field w-full"
-            />
-            <ul role="listbox" aria-label="Lists">
-              {rows.length === 0 && <li className="py-2 text-sm text-ink-3">No lists yet. Type a name to make the first one.</li>}
-              {rows.map((r, i) => (
-                <li key={r.id ?? 'new'} role="option" aria-selected={i === at} onMouseMove={() => i !== at && setActive(i)} onClick={() => void add(r)} className={`flex cursor-pointer items-center justify-between rounded px-2 py-1.5 text-sm ${i === at ? 'bg-accent' : ''}`}>
-                  <span>{r.id == null ? `Create the list “${r.name}”` : r.name}</span>
-                  <span className="text-xs tabular-nums text-ink-3">{r.count?.toLocaleString()}</span>
-                </li>
-              ))}
-            </ul>
+            {/* Narrowed above, with "Create" as the last row; cmdk gives the arrow keys, Enter and the active row. */}
+            <Command shouldFilter={false} loop label="Find or name a list" className="-mx-4 -my-3 h-auto w-auto">
+              <CommandInput data-autofocus aria-label="Find or name a list" placeholder="Find a list, or type a new name" value={text} onValueChange={setText} />
+              <CommandList aria-label="Lists">
+                <CommandEmpty>No lists yet. Type a name to make the first one.</CommandEmpty>
+                <CommandGroup>
+                  {rows.map((r) => (
+                    <CommandItem key={r.id ?? 'new'} value={String(r.id ?? 'new')} onSelect={() => void add(r)}>
+                      <span className="min-w-0 flex-1 truncate">{r.id == null ? `Create the list “${r.name}”` : r.name}</span>
+                      <CommandShortcut>{r.count?.toLocaleString()}</CommandShortcut>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              </CommandList>
+            </Command>
           </>
         )}
       </Frame>

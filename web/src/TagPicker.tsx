@@ -8,7 +8,8 @@
  */
 import { useQuery } from '@tanstack/react-query';
 import { Plus, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { bulk, ensureTagPath } from './actions';
 import { api, flattenTags, invalidateLibrary, tagsQuery, type Item, type ItemTag } from './api';
 import { nextRole } from './edits';
@@ -36,7 +37,8 @@ export function TagPicker({ mode, ids }: { mode: 'add' | 'remove'; ids: number[]
   const detail = useQuery({ queryKey: ['item', ids[0]], queryFn: () => api<Item>(`/api/items/${ids[0]}`), enabled: ids.length === 1 }).data;
   const items = (ids.length === 1 ? [detail ?? pageItems.get(ids[0])] : ids.map((id) => pageItems.get(id))).filter((i): i is Item => !!i);
   const [text, setText] = useState('');
-  const [active, setActive] = useState(0);
+  // The active row, by its value (see `valueOf`); cmdk moves it with the arrow keys and the pointer.
+  const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
   // The tag just added stays highlighted among the current tags, so `1` / `2` can follow Enter directly.
   const [justAdded, setJustAdded] = useState<number | null>(null);
@@ -55,10 +57,16 @@ export function TagPicker({ mode, ids }: { mode: 'add' | 'remove'; ids: number[]
   const tagRows: PickerRow[] = mode === 'remove' ? [] : tags.filter((t) => !current.has(t.id) && matches(t.path)).slice(0, 50).map((t) => ({ kind: 'tag', tagId: t.id, path: t.path, proposed: t.node.status === 'proposed', count: t.node.count }));
   const exists = tags.some((t) => t.path.toLowerCase() === needle);
   const rows: PickerRow[] = [...(needle ? [] : currentRows), ...tagRows, ...(needle ? currentRows : []), ...(mode === 'add' && needle && !exists ? [{ kind: 'create' as const, path: text.trim().replace(/\s*\/\s*/g, '/') }] : [])];
-  const added = justAdded == null ? -1 : rows.findIndex((r) => r.kind === 'current' && r.tagId === justAdded);
-  const at = added >= 0 ? added : Math.min(active, Math.max(rows.length - 1, 0));
-  const moveTo = (i: number) => (setJustAdded(null), setActive(i));
-  const row = rows[at];
+  const valueOf = (r: PickerRow) => (r.kind === 'create' ? 'create' : `${r.kind}-${r.tagId}`);
+  const added = justAdded != null && rows.some((r) => r.kind === 'current' && r.tagId === justAdded) ? `current-${justAdded}` : null;
+  // cmdk puts the active row back on the first one whenever the text changes (it is cleared after an add), so the
+  // added tag is made active again after that, until the user moves or types.
+  useEffect(() => {
+    // In an effect on purpose: cmdk must first be given the row it chose, or its own state and this one drift apart.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (added && selected !== added) setSelected(added);
+  }, [added, selected]);
+  const row = rows.find((r) => valueOf(r) === selected);
   const n = ids.length;
   const many = n === 1 ? '' : ` ${n} items`;
   /** A current tag that only some of the targeted items carry: it can still be added to the rest. */
@@ -70,7 +78,6 @@ export function TagPicker({ mode, ids }: { mode: 'add' | 'remove'; ids: number[]
     try {
       await work();
       setText('');
-      setActive(0);
     } catch (error) {
       toastError(error);
     }
@@ -93,14 +100,10 @@ export function TagPicker({ mode, ids }: { mode: 'add' | 'remove'; ids: number[]
     });
 
   function onKeyDown(e: React.KeyboardEvent) {
-    if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) {
-      e.preventDefault();
-      moveTo((at + 1) % Math.max(rows.length, 1));
-    }
-    else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) {
-      e.preventDefault();
-      moveTo((at - 1 + rows.length) % Math.max(rows.length, 1));
-    }
+    // Moving is cmdk's (arrow keys, Ctrl+N/P); it only has to stop holding the row on the tag just added.
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || (e.ctrlKey && (e.key === 'n' || e.key === 'p'))) setJustAdded(null);
+    // Enter is handled here, not by cmdk: it depends on Shift and on the kind of row.
+    else if (e.key === 'Enter' && (!row || busy)) e.preventDefault();
     else if (!row || busy) return;
     else if (e.key === 'Enter') {
       e.preventDefault();
@@ -116,48 +119,50 @@ export function TagPicker({ mode, ids }: { mode: 'add' | 'remove'; ids: number[]
     }
   }
 
+  const label = mode === 'add' ? `Tag${many || ' this item'}` : `Remove a tag from${many || ' this item'}`;
   return (
     <Modal label={mode === 'add' ? 'Add a tag' : 'Remove a tag'}>
-      <div className="border-b border-line p-3">
-        <label htmlFor="tag-input" className="mb-1.5 block text-sm font-semibold">
-          {mode === 'add' ? `Tag${many || ' this item'}` : `Remove a tag from${many || ' this item'}`}
-        </label>
-        <input id="tag-input" data-autofocus autoComplete="off" role="combobox" aria-expanded aria-controls="tag-options" aria-activedescendant={row ? `tag-option-${at}` : undefined} placeholder={mode === 'add' ? 'Type a tag, or a new path like ai/agents' : 'Type to find one of its tags'} value={text} onChange={(e) => (setText(e.target.value), moveTo(0))} onKeyDown={onKeyDown} className="field h-9 w-full" />
-      </div>
-      <ul id="tag-options" role="listbox" aria-label="Tags" className="max-h-[46vh] overflow-y-auto py-1">
-        {rows.length === 0 && <li className="px-3 py-3 text-sm text-ink-3">{mode === 'remove' ? 'No tag on the selection matches.' : 'No tags yet. Type a name to create the first one.'}</li>}
-        {rows.map((r, i) => (
-          <li key={`${r.kind}-${r.tagId ?? r.path}`} id={`tag-option-${i}`} role="option" aria-selected={i === at} onMouseMove={() => i !== at && moveTo(i)} onClick={() => !busy && void (r.kind === 'current' && !partial(r) ? (mode === 'remove' ? remove(r) : undefined) : add(r))} className={`flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm ${i === at ? 'bg-accent' : ''}`}>
-            {r.kind === 'create' ? (
-              <>
-                <Plus size={14} aria-hidden className="text-primary" />
-                <span>
-                  Create <strong className="font-semibold">#{r.path}</strong>
-                  {r.path.includes('/') && <span className="text-ink-3"> (with any missing levels)</span>}
-                </span>
-              </>
-            ) : (
-              <>
-                <span className={`min-w-0 flex-1 truncate ${r.proposed ? 'italic text-ink-2' : ''}`}>
-                  {r.path.split('/').join(' › ')}
-                  {r.proposed && ' (proposed)'}
-                </span>
-                {r.kind === 'current' ? (
+      {/* The rows are worked out above (current tags first, then matches, then "Create"), so cmdk's own filter is off. */}
+      <Command shouldFilter={false} loop label={label} value={selected} onValueChange={setSelected}>
+        <div className="px-4 pt-3 text-sm font-semibold">{label}</div>
+        <CommandInput data-autofocus autoComplete="off" aria-label={label} placeholder={mode === 'add' ? 'Type a tag, or a new path like ai/agents' : 'Type to find one of its tags'} value={text} onValueChange={(v) => (setText(v), setJustAdded(null))} onKeyDown={onKeyDown} />
+        <CommandList aria-label="Tags" className="max-h-[46vh]">
+          <CommandEmpty>{mode === 'remove' ? 'No tag on the selection matches.' : 'No tags yet. Type a name to create the first one.'}</CommandEmpty>
+          <CommandGroup>
+            {rows.map((r) => (
+              <CommandItem key={valueOf(r)} value={valueOf(r)} onPointerMove={() => justAdded != null && setJustAdded(null)} onSelect={() => !busy && void (r.kind === 'current' && !partial(r) ? (mode === 'remove' ? remove(r) : undefined) : add(r))}>
+                {r.kind === 'create' ? (
                   <>
-                    {n > 1 && <span className="text-xs text-ink-3">on {r.on} of {n}{partial(r) && i === at && ' · Enter adds it to the rest'}</span>}
-                    <span className={`rounded px-1.5 py-px text-xs font-medium ${r.role === 'primary' ? 'bg-primary text-surface' : r.role === 'secondary' ? 'border border-primary text-primary' : 'bg-sunken text-ink-2'}`}>{new Set(r.roles).size > 1 ? 'mixed' : n > 1 && r.role === 'other' ? 'on' : r.role}</span>
-                    <button aria-label={`Remove ${r.path}`} title="Remove (Backspace)" disabled={busy} className="grid h-6 w-6 place-items-center rounded text-ink-3 hover:bg-sunken hover:text-danger" onClick={(e) => (e.stopPropagation(), void remove(r))}>
-                      <X size={13} />
-                    </button>
+                    <Plus aria-hidden className="text-primary" />
+                    <span>
+                      Create <strong className="font-semibold">#{r.path}</strong>
+                      {r.path.includes('/') && <span className="text-ink-3"> (with any missing levels)</span>}
+                    </span>
                   </>
                 ) : (
-                  <span className="text-xs tabular-nums text-ink-3">{r.count?.toLocaleString()}</span>
+                  <>
+                    <span className={`min-w-0 flex-1 truncate ${r.proposed ? 'italic text-ink-2' : ''}`}>
+                      {r.path.split('/').join(' › ')}
+                      {r.proposed && ' (proposed)'}
+                    </span>
+                    {r.kind === 'current' ? (
+                      <>
+                        {n > 1 && <span className="text-xs text-ink-3">on {r.on} of {n}{partial(r) && valueOf(r) === selected && ' · Enter adds it to the rest'}</span>}
+                        <span className={`rounded px-1.5 py-px text-xs font-medium ${r.role === 'primary' ? 'bg-primary text-surface' : r.role === 'secondary' ? 'border border-primary text-primary' : 'bg-sunken text-ink-2'}`}>{new Set(r.roles).size > 1 ? 'mixed' : n > 1 && r.role === 'other' ? 'on' : r.role}</span>
+                        <button aria-label={`Remove ${r.path}`} title="Remove (Backspace)" disabled={busy} className="grid h-6 w-6 place-items-center rounded text-ink-3 hover:bg-sunken hover:text-danger" onClick={(e) => (e.stopPropagation(), void remove(r))}>
+                          <X size={13} />
+                        </button>
+                      </>
+                    ) : (
+                      <span className="text-xs tabular-nums text-ink-3">{r.count?.toLocaleString()}</span>
+                    )}
+                  </>
                 )}
-              </>
-            )}
-          </li>
-        ))}
-      </ul>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        </CommandList>
+      </Command>
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-3 py-2 text-xs text-ink-3">
         <span>
           <kbd className="kbd">Enter</kbd> {mode === 'add' ? 'add' : 'remove'}
