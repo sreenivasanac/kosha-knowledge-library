@@ -4,6 +4,8 @@
  * apply unchanged: a write over 25 items comes back as a preview with a confirm
  * token, and nothing is written until that token is sent back.
  */
+import { Button } from '@/components/ui/button';
+import { Kbd } from '@/components/ui/kbd';
 import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { undo } from './actions';
@@ -105,9 +107,9 @@ export function ConsolePage() {
   return (
     <div className="mx-auto max-w-[1100px] px-3 py-4 sm:px-5">
       <PageHeader title="Pipeline console">
-        <button className="btn" disabled={!caps.query || busy} onClick={() => void run('help')} title="Prints the grammar the server accepts">
+        <Button variant="outline" disabled={!caps.query || busy} onClick={() => void run('help')} title="Prints the grammar the server accepts">
           Grammar
-        </button>
+        </Button>
       </PageHeader>
       {!caps.query && <Unavailable what="The pipeline endpoint" />}
       <form
@@ -116,7 +118,7 @@ export function ConsolePage() {
           void run(text);
         }}
       >
-        <div className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 focus-within:border-accent">
+        <div className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 focus-within:border-primary">
           <span aria-hidden className="font-mono text-ink-3">
             ›
           </span>
@@ -147,20 +149,20 @@ export function ConsolePage() {
             }}
             className="h-11 min-w-0 flex-1 bg-transparent font-mono text-sm outline-none placeholder:text-ink-3"
           />
-          <button className="btn btn-primary h-8" disabled={busy || !text.trim() || !caps.query}>
+          <Button type="submit" className="h-8" disabled={busy || !text.trim() || !caps.query}>
             {busy ? 'Running…' : 'Run'}
-          </button>
+          </Button>
         </div>
       </form>
       <p className="mt-1.5 text-xs text-ink-3">
-        <kbd className="kbd">Enter</kbd> runs, <kbd className="kbd">↑</kbd> <kbd className="kbd">↓</kbd> walk the history ({history.length}). A source, then stages joined by <code className="font-mono">|</code>. Writes over 25 items return a preview first.
+        <Kbd>Enter</Kbd> runs, <Kbd>↑</Kbd> <Kbd>↓</Kbd> walk the history ({history.length}). A source, then stages joined by <code className="font-mono">|</code>. Writes over 25 items return a preview first.
       </p>
 
       {entries.length === 0 ? (
         <ul className="mt-5 space-y-1 text-sm" aria-label="Examples">
           {EXAMPLES.map((example) => (
             <li key={example}>
-              <button className="rounded px-1.5 py-0.5 font-mono text-accent hover:bg-accent-soft" onClick={() => (setText(example), input.current?.focus())}>
+              <button className="rounded px-1.5 py-0.5 font-mono text-primary hover:bg-accent" onClick={() => (setText(example), input.current?.focus())}>
                 {example}
               </button>
             </li>
@@ -200,23 +202,23 @@ export function ConsolePage() {
                           <span className="text-ink-3">Preview only; nothing was written by this call.</span>
                         ) : (
                           <>
-                            <button className="btn btn-primary" disabled={busy} onClick={() => void run(e.pipeline, e.reply!.confirm!)}>
+                            <Button disabled={busy} onClick={() => void run(e.pipeline, e.reply!.confirm!)}>
                               Confirm and write
-                            </button>
+                            </Button>
                             <span className="text-ink-3">
-                              Nothing is written yet. <kbd className="kbd">{IS_MAC ? '⌘' : 'Ctrl+'}Enter</kbd> confirms; the token lasts 10 minutes.
+                              Nothing is written yet. <Kbd>{IS_MAC ? '⌘' : 'Ctrl+'}Enter</Kbd> confirms; the token lasts 10 minutes.
                             </span>
                           </>
                         ))}
                       {e.reply!.batch_id != null && (
-                        <button className="btn" onClick={() => void undo(e.reply!.batch_id!)}>
+                        <Button variant="outline" onClick={() => void undo(e.reply!.batch_id!)}>
                           Undo this write
-                        </button>
+                        </Button>
                       )}
                       {!!e.reply!.rows?.some((r) => r.id != null) && (
-                        <button className="btn" onClick={() => openRows(e.reply!.rows!)}>
+                        <Button variant="outline" onClick={() => openRows(e.reply!.rows!)}>
                           Open these {e.reply!.rows!.length} in the library
-                        </button>
+                        </Button>
                       )}
                     </div>
                   )}

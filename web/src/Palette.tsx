@@ -1,6 +1,7 @@
 /** Command palette (Cmd+K): Ask, Go to, Tags, Actions; slash commands when the input starts with "/". */
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import { Command as CommandMenu, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from '@/components/ui/command';
 import { runAction, tagByPath } from './actions';
 import { api, flattenTags, getCapabilities, queryClient, tagsQuery, useLists, useSavedViews } from './api';
 import { SORTS, VIEWS, X_API_SYNC_SOURCE, type View } from './constants';
@@ -10,6 +11,7 @@ import { quoteValue } from './query';
 import { closeOverlay, openOverlay, toast, toastError } from './store';
 import { Keys, Modal, useBindings } from './ui';
 
+/** One row of the palette (the shadcn component is imported as `CommandMenu`). */
 interface Command {
   section: string;
   label: string;
@@ -46,7 +48,6 @@ const SLASH: { name: string; arg?: string; help: string; run: (arg: string) => v
 
 export function Palette({ scope, initial = '' }: { scope?: 'tags' | 'lists'; initial?: string }) {
   const [text, setText] = useState(initial);
-  const [active, setActive] = useState(0);
   // Proposed tags can be jumped to as well (a fresh library has nothing else); they say what they are.
   const tags = flattenTags(useQuery(tagsQuery).data ?? []).filter((t) => t.node.status !== 'rejected');
   const views = useSavedViews();
@@ -98,65 +99,54 @@ export function Palette({ scope, initial = '' }: { scope?: 'tags' | 'lists'; ini
       ];
     }
   }
-  const at = Math.min(active, Math.max(commands.length - 1, 0));
-
   function execute(command: Command | undefined) {
     if (!command) return;
-    if (command.complete) {
-      setText(command.complete);
-      setActive(0);
-      return;
-    }
+    if (command.complete) return setText(command.complete);
     // Close first: many commands open another overlay, or need the page's focus back.
     closeOverlay();
     command.run();
   }
 
+  // The sections in the order their first command appears; each command keeps its place in `commands` as its value.
+  const sections = [...new Set(commands.map((c) => c.section))];
+  const label = scope === 'tags' ? 'Jump to a tag' : scope === 'lists' ? 'Jump to a list' : 'Ask, jump or run a command';
   return (
     <Modal label="Command palette">
-      <input
-        data-autofocus
-        autoComplete="off"
-        role="combobox"
-        aria-expanded
-        aria-controls="palette-options"
-        aria-activedescendant={commands.length ? `palette-option-${at}` : undefined}
-        aria-label={scope === 'tags' ? 'Jump to a tag' : scope === 'lists' ? 'Jump to a list' : 'Ask, jump or run a command'}
-        placeholder={scope === 'tags' ? 'Jump to a tag…' : scope === 'lists' ? 'Jump to a list…' : 'Ask, go to a view or tag, run an action, or type / for commands'}
-        value={text}
-        onChange={(e) => (setText(e.target.value), setActive(0))}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) {
-            e.preventDefault();
-            setActive((at + 1) % Math.max(commands.length, 1));
-          }
-          else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) {
-            e.preventDefault();
-            setActive((at - 1 + commands.length) % Math.max(commands.length, 1));
-          }
-          else if (e.key === 'Enter') {
-            e.preventDefault();
-            execute(commands[at]);
-          }
-        }}
-        className="h-12 w-full border-b border-line bg-transparent px-4 text-base outline-none placeholder:text-ink-3"
-      />
-      <ul id="palette-options" role="listbox" aria-label="Results" className="max-h-[56vh] overflow-y-auto py-1">
-        {commands.length === 0 && <li className="px-4 py-3 text-sm text-ink-3">{scope === 'lists' ? 'No lists yet.' : scope === 'tags' ? 'No tag matches.' : 'Nothing matches.'}</li>}
-        {commands.map((c, i) => (
-          <li key={i} role="presentation">
-            {(i === 0 || commands[i - 1].section !== c.section) && <div className="px-4 pb-0.5 pt-2 text-xs font-semibold text-ink-3">{c.section}</div>}
-            <div id={`palette-option-${i}`} role="option" aria-selected={i === at} onMouseMove={() => i !== at && setActive(i)} onClick={() => execute(c)} className={`flex cursor-pointer items-center gap-3 px-4 py-1.5 text-sm ${i === at ? 'bg-accent-soft' : ''}`}>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate">{c.label}</span>
-                {c.detail && <span className="block truncate text-xs text-ink-3">{c.detail}</span>}
-              </span>
-              {c.count != null && <span className="text-xs tabular-nums text-ink-3">{c.count.toLocaleString()}</span>}
-              {c.keys && <Keys keys={c.keys} />}
-            </div>
-          </li>
-        ))}
-      </ul>
+      {/* The list is already narrowed above (words in any order, slash commands), so cmdk's own filter is off.
+          It gives the arrow keys, Ctrl+N/P, Enter, the active row and the combobox roles. */}
+      <CommandMenu shouldFilter={false} loop label={label}>
+        <CommandInput
+          data-autofocus
+          autoComplete="off"
+          aria-label={label}
+          placeholder={scope === 'tags' ? 'Jump to a tag…' : scope === 'lists' ? 'Jump to a list…' : 'Ask, go to a view or tag, run an action, or type / for commands'}
+          value={text}
+          onValueChange={setText}
+        />
+        <CommandList aria-label="Results">
+          <CommandEmpty>{scope === 'lists' ? 'No lists yet.' : scope === 'tags' ? 'No tag matches.' : 'Nothing matches.'}</CommandEmpty>
+          {sections.map((section) => (
+            <CommandGroup key={section} heading={section}>
+              {commands.map((c, i) =>
+                c.section !== section ? null : (
+                  <CommandItem key={i} value={String(i)} onSelect={() => execute(c)}>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{c.label}</span>
+                      {c.detail && <span className="block truncate text-xs text-ink-3">{c.detail}</span>}
+                    </span>
+                    {(c.count != null || c.keys) && (
+                      <CommandShortcut>
+                        {c.count?.toLocaleString()}
+                        {c.keys && <Keys keys={c.keys} />}
+                      </CommandShortcut>
+                    )}
+                  </CommandItem>
+                ),
+              )}
+            </CommandGroup>
+          ))}
+        </CommandList>
+      </CommandMenu>
     </Modal>
   );
 }

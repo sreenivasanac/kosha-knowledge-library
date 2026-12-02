@@ -1,0 +1,35 @@
+/*
+ * The landing page's look ("Paper", chosen 2 December 2026 from three): the
+ * app's own cool paper and indigo, with a book serif for headings and the
+ * turmeric marker under the one phrase that matters. See web/DESIGN.md.
+ */
+@import '@fontsource-variable/source-serif-4';
+@import '@fontsource/ibm-plex-mono/latin-400.css';
+@import '@fontsource/ibm-plex-mono/latin-500.css';
+
+.landing {
+  --font-display: 'Source Serif 4 Variable', Georgia, serif;
+  background: var(--bg);
+  color: var(--ink);
+}
+/* Headings of the page. */
+.landing .display {
+  font-family: var(--font-display);
+  font-weight: 560;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.landing p,
+.landing li {
+  text-wrap: pretty;
+}
+/* The marked half of the headline. An underline, not a box, so it follows the words when they wrap. */
+.landing .hero-mark {
+  text-decoration: underline var(--mark) 0.11em;
+  text-underline-offset: 0.14em;
+  text-decoration-skip-ink: none;
+}
+/* Anchors land below the sticky header. */
+.landing [id] {
+  scroll-margin-top: 4.5rem;
+}

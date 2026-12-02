@@ -1,4 +1,8 @@
 /** The search bar: runs as you type, suggests qualifiers with counts, and shows the active ones as chips. */
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Input } from '@/components/ui/input';
+import { Kbd } from '@/components/ui/kbd';
+import { cn } from '@/lib/utils';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Bookmark, Clock, Search, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -130,7 +134,7 @@ export function SearchBar({ q, mode, error, leftover }: { q: string; mode: Mode;
       <div className="flex items-center gap-2">
         <div className="relative min-w-0 flex-1">
           <Search size={16} aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3" />
-          <input
+          <Input
             id="search-input"
             ref={input}
             role="combobox"
@@ -176,7 +180,7 @@ export function SearchBar({ q, mode, error, leftover }: { q: string; mode: Mode;
                 }
               }
             }}
-            className={`field h-9 w-full pl-8 pr-8 text-[0.933rem] ${syntaxError ? 'border-danger' : ''}`}
+            className={cn('h-9 w-full pl-8 pr-8 text-[0.933rem]', syntaxError && 'border-danger')}
           />
           {text && (
             <button aria-label="Clear the search" className="absolute right-1.5 top-1/2 grid h-6 w-6 -translate-y-1/2 place-items-center rounded text-ink-3 hover:bg-sunken" onClick={replaceAll('')}>
@@ -193,7 +197,7 @@ export function SearchBar({ q, mode, error, leftover }: { q: string; mode: Mode;
                   aria-selected={i === active}
                   // mousedown, not click: the input must not lose focus before the choice applies.
                   onMouseDown={(e) => (e.preventDefault(), accept(i))}
-                  className={`flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm ${i === active ? 'bg-accent-soft' : ''}`}
+                  className={`flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm ${i === active ? 'bg-accent' : ''}`}
                 >
                   {o.kind === 'recent' ? <Clock size={13} aria-hidden className="text-ink-3" /> : o.kind === 'view' ? <Bookmark size={13} aria-hidden className="text-ink-3" /> : <span className="w-14 shrink-0 text-xs text-ink-3">{o.kind}</span>}
                   <span className="min-w-0 flex-1 truncate">{o.label}</span>
@@ -201,22 +205,22 @@ export function SearchBar({ q, mode, error, leftover }: { q: string; mode: Mode;
                 </li>
               ))}
               <li aria-hidden className="border-t border-line px-3 pt-1.5 text-xs text-ink-3">
-                <kbd className="kbd">Tab</kbd> or <kbd className="kbd">Enter</kbd> to accept, <kbd className="kbd">↑</kbd> <kbd className="kbd">↓</kbd> to move
+                <Kbd>Tab</Kbd> or <Kbd>Enter</Kbd> to accept, <Kbd>↑</Kbd> <Kbd>↓</Kbd> to move
               </li>
             </ul>
           )}
         </div>
         {/* A phone has no room for three buttons beside the input; the same choice as a native menu. */}
-        <select aria-label="Search mode" className="field h-9 shrink-0 px-1.5 text-xs capitalize md:hidden" value={mode} onChange={(e) => setSearch({ mode: e.target.value as Mode, page: undefined })}>
+        <NativeSelect aria-label="Search mode" className="shrink-0 md:hidden [&>select]:h-9 [&>select]:pr-7 [&>select]:pl-1.5 [&>select]:text-xs [&>select]:capitalize" value={mode} onChange={(e) => setSearch({ mode: e.target.value as Mode, page: undefined })}>
           {MODES.map((m) => (
-            <option key={m} value={m}>
+            <NativeSelectOption key={m} value={m}>
               {m}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
+        </NativeSelect>
         <div role="radiogroup" aria-label="Search mode" className="flex shrink-0 rounded-md border border-line bg-surface p-0.5 max-md:hidden">
           {MODES.map((m) => (
-            <button key={m} role="radio" aria-checked={mode === m} onClick={() => setSearch({ mode: m, page: undefined })} className={`rounded px-2 py-1 text-xs font-medium capitalize ${mode === m ? 'bg-accent-soft text-accent' : 'text-ink-2 hover:text-ink'}`}>
+            <button key={m} role="radio" aria-checked={mode === m} onClick={() => setSearch({ mode: m, page: undefined })} className={`rounded px-2 py-1 text-xs font-medium capitalize ${mode === m ? 'bg-accent text-primary' : 'text-ink-2 hover:text-ink'}`}>
               {m}
             </button>
           ))}
@@ -240,17 +244,17 @@ export function FilterChips({ q, jevQuestion }: { q: string; jevQuestion?: strin
   return (
     <ul aria-label="Active filters" className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-1 max-sm:order-last max-sm:basis-full max-sm:empty:hidden">
       {chips.map((chip) => (
-        <li key={chip.start} className="inline-flex shrink-0 items-center rounded-md bg-accent-soft pl-2 text-sm text-accent">
+        <li key={chip.start} className="inline-flex shrink-0 items-center rounded-md bg-accent pl-2 text-sm text-primary">
           {chip.raw}
-          <button aria-label={`Remove ${chip.raw}`} className="ml-0.5 grid h-6 w-6 place-items-center rounded-md hover:bg-accent/15" onClick={() => setSearch({ q: removeToken(q, chip), ...reset })}>
+          <button aria-label={`Remove ${chip.raw}`} className="ml-0.5 grid h-6 w-6 place-items-center rounded-md hover:bg-primary/15" onClick={() => setSearch({ q: removeToken(q, chip), ...reset })}>
             <X size={12} />
           </button>
         </li>
       ))}
       {jevQuestion && (
-        <li className="inline-flex shrink-0 items-center rounded-md border border-accent/40 pl-2 text-sm text-accent">
+        <li className="inline-flex shrink-0 items-center rounded-md border border-primary/40 pl-2 text-sm text-primary">
           Jev: {jevQuestion}
-          <button aria-label="Remove the Jev check" className="ml-0.5 grid h-6 w-6 place-items-center rounded-md hover:bg-accent/15" onClick={() => setSearch({ snap: undefined, jq: undefined, ...reset })}>
+          <button aria-label="Remove the Jev check" className="ml-0.5 grid h-6 w-6 place-items-center rounded-md hover:bg-primary/15" onClick={() => setSearch({ snap: undefined, jq: undefined, ...reset })}>
             <X size={12} />
           </button>
         </li>

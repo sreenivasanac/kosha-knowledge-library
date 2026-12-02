@@ -2,8 +2,8 @@
 export const APP_NAME = 'Kosha';
 export const APP_TAGLINE = 'Your saved posts, searchable and organised';
 /** The landing page's headline and the description search engines show. Keep index.html's meta tags in step. */
-export const HERO_LINE = 'Search everything you saved, on a server you own.';
-export const APP_DESCRIPTION = 'Kosha is a free, open-source library for your X bookmarks and LinkedIn saves. It runs on your own server, organises posts in a tag tree, and searches them by keyword and by meaning.';
+export const HERO_LINE = 'Your bookmarks, organised the way you would have.';
+export const APP_DESCRIPTION = 'Kosha is a free, open-source library for your X bookmarks and LinkedIn saves. It files every post, picture and video under the tags you would have chosen, searches by word, by meaning or by question, and runs on your own server.';
 
 export const REPO_URL = 'https://github.com/sreenivasanac/kosha-knowledge-library';
 export const LICENSE_NAME = 'MIT';
@@ -52,6 +52,8 @@ export const SEARCH_DEBOUNCE_MS = 250;
 /** A second key of a sequence such as `g a` must follow within this time. */
 export const SEQUENCE_TIMEOUT_MS = 1200;
 export const TOAST_MS = 6000;
+/** How long the pointer rests on a control before its tooltip shows. */
+export const TOOLTIP_DELAY_MS = 400;
 export const RECENT_SEARCHES_MAX = 8;
 /** A match excerpt is shown on a card only when the body is longer than this (the match may be below the fold). */
 export const CLAMP_CHARS = 420;

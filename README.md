@@ -2,7 +2,7 @@
 
 Kosha is a self-hosted library for the things you save: X bookmarks and LinkedIn saved posts today, any web page through its API. It keeps a copy of each item on your own server, lets you organise them in a tag tree, and searches them by keyword and by meaning. An MCP server gives an agent the same search, tagging and question-answering tools that the web app uses.
 
-![The landing page: the headline, and the library as compact rows with the tag tree](docs/screenshots/landing.png)
+![The landing page: the headline, and a search box that works on a sample library](docs/screenshots/landing.png)
 
 Each person on a server has their own library. It is under construction: it works on a library of about 8,000 items, but it has had one user.
 
@@ -47,9 +47,9 @@ MCP client ───────── /mcp ───────▶ │        
 ```
 
 - `backend/`: Python 3.12, FastAPI, SQLAlchemy, Alembic. One process serves the API, the MCP endpoint and the built web app.
-- `web/`: React, TypeScript, Vite, Tailwind.
+- `web/`: React, TypeScript, Vite, Tailwind, shadcn/ui components on Base UI. Its look is specified in [web/DESIGN.md](web/DESIGN.md).
 - `extension/`: a Chrome extension (Manifest V3), TypeScript.
-- `docs/`: [design](docs/DESIGN.md), [search design](docs/SEARCH_DESIGN.md), [capture contract](docs/CAPTURE_CONTRACT.md), [MCP](docs/MCP.md), [running a demo](docs/DEMO.md).
+- `docs/`: [product plan](docs/DESIGN.md), [search design](docs/SEARCH_DESIGN.md), [capture contract](docs/CAPTURE_CONTRACT.md), [MCP](docs/MCP.md), [running a demo](docs/DEMO.md).
 
 ## Accounts
 
@@ -102,7 +102,7 @@ You need Postgres 17 with the `vector` (pgvector), `pg_trgm` and `ltree` extensi
    | `OPENAI_API_KEY` | Optional. Ask, image descriptions, and transcripts when no DeepInfra key is set |
    | `DEEPINFRA_API_KEY` | Optional. Transcripts with Whisper large-v3-turbo |
    | `GEMINI_API_KEY` | Optional. Summaries of videos whose speech is not English |
-   | `KOSHA_LANDING` | Optional. `true` shows the landing page to signed-out visitors |
+   | `KOSHA_LANDING` | Optional. `true` shows the landing page to signed-out visitors at `/`. It is always at `/welcome` |
    | `KOSHA_X_ACCESS_TOKEN`, `KOSHA_X_USER_ID` | Optional. The official X API bookmark sync |
 
    The full list is in [backend/README.md](backend/README.md), and [.env.example](.env.example) has every variable with a comment. An admin can also save the API keys in Settings → Admin.

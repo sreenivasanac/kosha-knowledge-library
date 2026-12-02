@@ -1,4 +1,9 @@
 /** App frame: the collapsible sidebar, the page, the reader drawer and the overlays. */
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
+import { Input } from '@/components/ui/input';
+import { Kbd } from '@/components/ui/kbd';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { Archive, ChevronRight, CircleDot, HelpCircle, Inbox, LogOut, MessageCircleQuestion, PanelLeftClose, PanelLeftOpen, Pencil, RefreshCw, Search, Settings, Sparkles, Star, Tags, Terminal, X } from 'lucide-react';
@@ -13,12 +18,12 @@ import { goQuery, hasDrawer, setSearch, validateLibrarySearch } from './nav';
 import { Overlays, Toasts } from './Overlays';
 import { quoteValue } from './query';
 import { openOverlay, setSidebarOpen, setState, toast, toastError, useStore } from './store';
-import { useHint } from './ui';
+import { Hint, useHint } from './ui';
 
 /** One sidebar row: label on the left, count on the right, highlighted when it is the current view. */
 function Row({ label, count, active, onClick, icon, title, depth = 0, children }: { label: string; count?: number | null; active?: boolean; onClick: () => void; icon?: ReactNode; title?: string; depth?: number; children?: ReactNode }) {
   return (
-    <div className={`group/row flex items-center rounded-md ${active ? 'bg-accent-soft font-semibold text-accent' : 'text-ink-2 hover:bg-sunken hover:text-ink'}`} style={{ paddingLeft: depth * 14 }}>
+    <div className={`group/row flex items-center rounded-md ${active ? 'bg-accent font-semibold text-primary' : 'text-ink-2 hover:bg-sunken hover:text-ink'}`} style={{ paddingLeft: depth * 14 }}>
       {children}
       <button onClick={onClick} title={title} aria-current={active ? 'page' : undefined} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left text-sm">
         {icon}
@@ -78,21 +83,21 @@ function TagTree({ q }: { q: string }) {
     <Section
       title="Tags"
       action={
-        <button className="rounded px-1 text-xs font-medium text-accent hover:underline" onClick={(e) => (e.preventDefault(), void navigate({ to: '/tags' }))}>
+        <button className="rounded px-1 text-xs font-medium text-primary hover:underline" onClick={(e) => (e.preventDefault(), void navigate({ to: '/tags' }))}>
           Manage
         </button>
       }
     >
       {tags.isPending ? (
-        <div className="skeleton mx-2 h-16" />
+        <Skeleton className="mx-2 h-16" />
       ) : tree.length === 0 ? (
         <p className="px-2 py-1 text-sm text-ink-3">
-          No tags yet. Press <kbd className="kbd">t</kbd> on an item to add one.
+          No tags yet. Press <Kbd>t</Kbd> on an item to add one.
         </p>
       ) : (
         <div className={proposedOnly ? 'italic' : ''}>
           {proposedOnly && <p className="px-2 pb-1 text-xs not-italic text-ink-3">Proposed tags, not approved yet. Review them above.</p>}
-          {flattenTags(tree).length > 8 && <input aria-label="Filter tags" placeholder="Filter tags" value={filter} onChange={(e) => setFilter(e.target.value)} className="field mx-2 mb-1 h-7 w-[calc(100%-1rem)]" />}
+          {flattenTags(tree).length > 8 && <Input aria-label="Filter tags" placeholder="Filter tags" value={filter} onChange={(e) => setFilter(e.target.value)} className="mx-2 mb-1 h-7 w-[calc(100%-1rem)]" />}
           {filter ? matches.length ? matches.map((t) => <Row key={t.id} label={t.path} count={t.node.count} active={q === token(t.path)} onClick={() => goQuery(token(t.path))} />) : <p className="px-2 text-sm text-ink-3">No tag matches.</p> : tree.map((n) => node(n, n.name, 0))}
         </div>
       )}
@@ -180,18 +185,18 @@ function Sidebar({ rail }: { rail: boolean }) {
   if (rail)
     return (
       <nav aria-label="Views" className="flex h-full flex-col items-center gap-1 py-2">
-        <button className="btn btn-ghost h-9 w-9 justify-center px-0" aria-label="Expand the sidebar" title="Expand the sidebar" onClick={() => setSidebarOpen(true)}>
+        <Button variant="ghost" className="h-9 w-9 justify-center px-0" aria-label="Expand the sidebar" title="Expand the sidebar" onClick={() => setSidebarOpen(true)}>
           <PanelLeftOpen size={17} />
-        </button>
+        </Button>
         {main.map((m) => (
-          <button key={m.label} className={`btn btn-ghost h-9 w-9 justify-center px-0 ${m.active ? 'bg-accent-soft text-accent' : ''}`} aria-label={m.label} title={hint(m.label, m.action)} onClick={() => runAction(m.action)}>
+          <Hint key={m.label} label={m.label} action={m.action}><Button variant="ghost" className={cn('h-9 w-9 justify-center px-0', m.active && 'bg-accent text-primary')} aria-label={m.label} onClick={() => runAction(m.action)}>
             {m.icon}
-          </button>
+          </Button></Hint>
         ))}
         <span className="flex-1" />
-        <button className="btn btn-ghost h-9 w-9 justify-center px-0" aria-label="Settings" title="Settings" onClick={go('/settings')}>
+        <Button variant="ghost" className="h-9 w-9 justify-center px-0" aria-label="Settings" title="Settings" onClick={go('/settings')}>
           <Settings size={16} />
-        </button>
+        </Button>
       </nav>
     );
 
@@ -199,22 +204,22 @@ function Sidebar({ rail }: { rail: boolean }) {
   return (
     <nav aria-label="Library" className="flex h-full flex-col">
       <div className="flex items-center gap-2 px-3 pb-1 pt-3">
-        <span aria-hidden className="grid h-6 w-6 place-items-center rounded-md bg-accent">
+        <span aria-hidden className="grid h-6 w-6 place-items-center rounded-md bg-primary">
           <span className="h-3.5 w-2 bg-mark [clip-path:polygon(0_0,100%_0,100%_100%,50%_72%,0_100%)]" />
         </span>
         <span className="flex-1 text-lg font-semibold tracking-tight">{APP_NAME}</span>
-        <button className="btn btn-ghost h-8 w-8 justify-center px-0 max-lg:hidden" aria-label="Collapse the sidebar" title="Collapse the sidebar" onClick={() => setSidebarOpen(false)}>
+        <Button variant="ghost" className="h-8 w-8 justify-center px-0 max-lg:hidden" aria-label="Collapse the sidebar" title="Collapse the sidebar" onClick={() => setSidebarOpen(false)}>
           <PanelLeftClose size={16} />
-        </button>
-        <button className="btn btn-ghost h-8 w-8 justify-center px-0 lg:hidden" aria-label="Close the sidebar" onClick={() => setState({ mobileNav: false })}>
+        </Button>
+        <Button variant="ghost" className="h-8 w-8 justify-center px-0 lg:hidden" aria-label="Close the sidebar" onClick={() => setState({ mobileNav: false })}>
           <X size={16} />
-        </button>
+        </Button>
       </div>
       <div className="flex-1 space-y-3 overflow-y-auto px-2 py-2">
         <button onClick={() => runAction('search.focus')} className="flex h-8 w-full items-center gap-2 rounded-md border border-line bg-surface px-2 text-sm text-ink-3 hover:border-ink-3">
           <Search size={14} aria-hidden />
           <span className="flex-1 text-left">Search</span>
-          <kbd className="kbd">/</kbd>
+          <Kbd>/</Kbd>
         </button>
         <div className="space-y-px">
           {main.filter(shown).map((m) => (
@@ -250,7 +255,7 @@ function Sidebar({ rail }: { rail: boolean }) {
           ))}
         </Section>
         <Section title="Folders" defaultOpen={collections.length <= 12}>
-          {collections.length > 8 && <input aria-label="Filter folders" placeholder="Filter folders" value={folderFilter} onChange={(e) => setFolderFilter(e.target.value)} className="field mx-2 mb-1 h-7 w-[calc(100%-1rem)]" />}
+          {collections.length > 8 && <Input aria-label="Filter folders" placeholder="Filter folders" value={folderFilter} onChange={(e) => setFolderFilter(e.target.value)} className="mx-2 mb-1 h-7 w-[calc(100%-1rem)]" />}
           {collections.length === 0 && <p className="px-2 py-1 text-sm text-ink-3">No folders from your sources.</p>}
           {shownFolders.filter((c) => c.count > 0).map((c) => (
             <Row key={c.id} label={c.name} count={c.count} active={q === `folder:${quoteValue(c.name)}`} onClick={() => goQuery(`folder:${quoteValue(c.name)}`)} />
@@ -259,7 +264,7 @@ function Sidebar({ rail }: { rail: boolean }) {
         <Section title="Lists">
           {lists.length === 0 && (
             <p className="px-2 py-1 text-sm text-ink-3">
-              No lists yet. Press <kbd className="kbd">l</kbd> on an item.
+              No lists yet. Press <Kbd>l</Kbd> on an item.
             </p>
           )}
           {lists.map((l) => (
@@ -294,16 +299,16 @@ function Sidebar({ rail }: { rail: boolean }) {
       </div>
       <SyncStatus lastCapture={typeof stats.last_capture_at === 'string' ? stats.last_capture_at : null} empty={n('items') === 0} />
       <div className="flex items-center gap-1 border-t border-line px-2 py-1.5">
-        <button className="btn btn-ghost px-2" onClick={go('/settings')} aria-current={location.pathname === '/settings' ? 'page' : undefined}>
+        <Button variant="ghost" className="px-2" onClick={go('/settings')} aria-current={location.pathname === '/settings' ? 'page' : undefined}>
           <Settings size={15} /> Settings
-        </button>
-        <button className="btn btn-ghost px-2" title={hint('Shortcuts', 'help')} aria-label="Keyboard shortcuts" onClick={() => runAction('help')}>
+        </Button>
+        <Hint label={'Shortcuts'} action="help"><Button variant="ghost" className="px-2" aria-label="Keyboard shortcuts" onClick={() => runAction('help')}>
           <HelpCircle size={15} />
-        </button>
+        </Button></Hint>
         <span className="flex-1" />
-        <button className="btn btn-ghost px-2" title={`Sign out ${me?.email ?? ''}`} aria-label="Sign out" onClick={signOut}>
+        <Button variant="ghost" className="px-2" title={`Sign out ${me?.email ?? ''}`} aria-label="Sign out" onClick={signOut}>
           <LogOut size={15} />
-        </button>
+        </Button>
       </div>
     </nav>
   );
@@ -342,9 +347,9 @@ export function Shell() {
       <div id="page" className={`${sidebarOpen ? 'lg:pl-64' : 'lg:pl-12'} ${drawerItem != null ? 'min-[1400px]:pr-(--drawer-w)' : ''} ${demo ? '[--banner-h:3rem] sm:[--banner-h:1.75rem]' : ''}`}>
         {demo && (
           // Pinned while the page scrolls. Its height is fixed (two lines on a phone, one above) so the sticky headers below can start under it.
-          <p role="note" className="sticky top-0 z-20 flex h-(--banner-h) flex-wrap content-center items-center justify-center gap-x-2 overflow-hidden border-b border-line bg-accent-soft px-3 py-1 text-center text-xs">
+          <p role="note" className="sticky top-0 z-20 flex h-(--banner-h) flex-wrap content-center items-center justify-center gap-x-2 overflow-hidden border-b border-line bg-accent px-3 py-1 text-center text-xs">
             {DEMO_BANNER}
-            <a className="font-semibold text-accent hover:underline" href={REPO_URL}>
+            <a className="font-semibold text-primary hover:underline" href={REPO_URL}>
               Run your own
             </a>
           </p>
@@ -357,7 +362,7 @@ export function Shell() {
       <KeyboardLayer />
       {pending && (
         <div aria-live="polite" className="fixed bottom-3 right-3 z-50 rounded-md border border-line bg-surface px-2 py-1 text-sm shadow-pop">
-          <kbd className="kbd">{pending}</kbd> <span className="text-ink-3">…</span>
+          <Kbd>{pending}</Kbd> <span className="text-ink-3">…</span>
         </div>
       )}
     </div>

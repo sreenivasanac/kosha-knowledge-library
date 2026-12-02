@@ -2,7 +2,12 @@
  * Account, admin and import/export panels. Settings shows each in a card; the
  * setup guide reuses the key, storage and import panels.
  */
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Checkbox } from '@/components/ui/checkbox';
 import { useSearch } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { api, invalidateLibrary, meQuery, setMe, useCapabilities, useIsDemo, type Me, type PublicConfig } from './api';
@@ -12,7 +17,7 @@ import { openOverlay, toast, toastError } from './store';
 import { CopyRow, ErrorNote, NewPasswordField, Toggle, Unavailable, useAction } from './ui';
 
 /** Shown under a form while the first answer is on its way. */
-const Loading = () => <div className="skeleton h-16" aria-busy="true" />;
+const Loading = () => <Skeleton className="h-16" aria-busy="true" />;
 
 /** In the demo a form is shown but cannot be used; the tooltip says why. */
 function DemoLock({ children }: { children: ReactNode }) {
@@ -51,11 +56,11 @@ export function Account() {
       >
         <label className="grid flex-1 gap-1 text-sm font-medium">
           Name
-          <input className="field" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} />
+          <Input autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} />
         </label>
-        <button className="btn" disabled={!caps.rename || rename.busy || !name.trim() || name.trim() === (me.name ?? '')}>
+        <Button variant="outline" type="submit" disabled={!caps.rename || rename.busy || !name.trim() || name.trim() === (me.name ?? '')}>
           Save name
-        </button>
+        </Button>
       </form>
       {!caps.rename && <p className="text-sm text-ink-3">Changing your name is not available on this server yet.</p>}
       {rename.error != null && <ErrorNote error={rename.error} what="Changing your name" />}
@@ -72,12 +77,12 @@ export function Account() {
       >
         <label className="grid gap-1 text-sm font-medium">
           Current password
-          <input type="password" autoComplete="current-password" required className="field h-10" value={current} onChange={(e) => setCurrent(e.target.value)} />
+          <Input type="password" autoComplete="current-password" required className="h-10" value={current} onChange={(e) => setCurrent(e.target.value)} />
         </label>
         <NewPasswordField label="New password" name="new-password" value={next} onChange={setNext} />
-        <button className="btn" disabled={password.busy || !current || !next}>
+        <Button variant="outline" type="submit" disabled={password.busy || !current || !next}>
           Change password
-        </button>
+        </Button>
         {password.error != null && <ErrorNote error={password.error} what="Changing your password" />}
       </form>
     </DemoLock>
@@ -128,21 +133,21 @@ function NewUserForm({ done }: { done: () => void }) {
       <div className="grid gap-2 sm:grid-cols-2">
         <label className="grid gap-1 text-sm font-medium">
           Name
-          <input className="field h-10" required value={name} onChange={(e) => setName(e.target.value)} />
+          <Input className="h-10" required value={name} onChange={(e) => setName(e.target.value)} />
         </label>
         <label className="grid gap-1 text-sm font-medium">
           Email
-          <input type="email" autoComplete="off" className="field h-10" required value={email} onChange={(e) => setEmail(e.target.value)} />
+          <Input type="email" autoComplete="off" className="h-10" required value={email} onChange={(e) => setEmail(e.target.value)} />
         </label>
       </div>
       <NewPasswordField label="Their first password" name="user-password" value={password} onChange={setPassword} />
       <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" className="h-4 w-4 accent-(--accent)" checked={role === 'admin'} onChange={(e) => setRole(e.target.checked ? 'admin' : 'user')} />
+        <Checkbox checked={role === 'admin'} onCheckedChange={(checked) => setRole(checked ? 'admin' : 'user')} />
         Admin: can manage accounts, keys and storage
       </label>
-      <button className="btn btn-primary" disabled={create.busy}>
+      <Button type="submit" disabled={create.busy}>
         Create account
-      </button>
+      </Button>
       {create.error != null && <ErrorNote error={create.error} what="Creating accounts" />}
     </form>
   );
@@ -198,15 +203,15 @@ export function Users() {
                   <td className="py-1.5 text-right tabular-nums">{(u.item_count ?? 0).toLocaleString()}</td>
                   <td className="py-1.5 text-right tabular-nums">{bytes(u.storage_bytes ?? 0)}</td>
                   <td className="whitespace-nowrap py-1.5 pl-3 text-right">
-                    <button className="btn h-7 px-2 text-xs" onClick={() => api<OneTimeLink>(`/api/admin/users/${u.id}/reset-link`, { method: 'POST' }).then((link) => setReset({ user: u, link }), toastError)}>
+                    <Button variant="outline" className="h-7 px-2 text-xs" onClick={() => api<OneTimeLink>(`/api/admin/users/${u.id}/reset-link`, { method: 'POST' }).then((link) => setReset({ user: u, link }), toastError)}>
                       Reset link
-                    </button>{' '}
+                    </Button>{' '}
                     {/* An admin cannot lock themselves out from here. */}
-                    <button className="btn h-7 px-2 text-xs" disabled={self} onClick={() => void change(api(`/api/admin/users/${u.id}`, { method: 'PATCH', body: { disabled: !u.disabled } }), `${u.disabled ? 'Enabled' : 'Disabled'} ${label(u)}`)}>
+                    <Button variant="outline" className="h-7 px-2 text-xs" disabled={self} onClick={() => void change(api(`/api/admin/users/${u.id}`, { method: 'PATCH', body: { disabled: !u.disabled } }), `${u.disabled ? 'Enabled' : 'Disabled'} ${label(u)}`)}>
                       {u.disabled ? 'Enable' : 'Disable'}
-                    </button>{' '}
-                    <button
-                      className="btn btn-danger h-7 px-2 text-xs"
+                    </Button>{' '}
+                    <Button variant="destructive"
+                      className="h-7 px-2 text-xs"
                       disabled={self}
                       onClick={() =>
                         openOverlay({
@@ -220,7 +225,7 @@ export function Users() {
                       }
                     >
                       Delete
-                    </button>
+                    </Button>
                   </td>
                 </tr>
               );
@@ -239,9 +244,9 @@ export function Users() {
       {adding ? (
         <NewUserForm done={() => (setAdding(false), void refresh())} />
       ) : (
-        <button className="btn" onClick={() => setAdding(true)}>
+        <Button variant="outline" onClick={() => setAdding(true)}>
           Create an account
-        </button>
+        </Button>
       )}
       <Invites />
     </>
@@ -263,9 +268,9 @@ function Invites() {
     <div className="space-y-2 border-t border-line pt-3">
       <h3 className="text-sm font-semibold">Invites</h3>
       <p className="text-sm text-ink-2">An invite link lets one person create their own account. Making one turns sign-up to “by invite” if it was closed.</p>
-      <button className="btn" disabled={create.busy} onClick={async () => (setMade((await create.run(() => api<OneTimeLink>('/api/admin/invites', { method: 'POST', body: {} }))) ?? null), refresh())}>
+      <Button variant="outline" disabled={create.busy} onClick={async () => (setMade((await create.run(() => api<OneTimeLink>('/api/admin/invites', { method: 'POST', body: {} }))) ?? null), refresh())}>
         Create an invite link
-      </button>
+      </Button>
       {made && (
         <div role="status" className="space-y-1 text-sm">
           <p>Send this link to the person you are inviting. It is shown only now and stops working {ago(made.expires_at)}.</p>
@@ -334,13 +339,13 @@ export function Instance() {
     <>
       <label className="grid gap-1 text-sm font-medium">
         Sign-up
-        <select className="field max-w-full" value={instance.data.signups} onChange={(e) => void patch({ signups: e.target.value as PublicConfig['signups'] })}>
+        <NativeSelect className="max-w-full" value={instance.data.signups} onChange={(e) => void patch({ signups: e.target.value as PublicConfig['signups'] })}>
           {SIGNUP_MODES.map((m) => (
-            <option key={m.value} value={m.value}>
+            <NativeSelectOption key={m.value} value={m.value}>
               {m.label}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
+        </NativeSelect>
         <span className="font-normal text-ink-2">{SIGNUP_HELP[instance.data.signups]}</span>
       </label>
       <Toggle label="Public landing page" help="Visitors who are not signed in see a page about Kosha at this address. Off: they see the sign-in form." checked={instance.data.landing} onChange={(v) => void patch({ landing: v })} />
@@ -400,18 +405,18 @@ function KeyRow({ info, state, refresh }: { info: (typeof KEY_INFO)[number]; sta
           refresh();
         }}
       >
-        <input type="password" autoComplete="off" spellCheck={false} aria-label={`${info.label} API key`} placeholder={state?.set ? 'Paste a new key to replace it' : 'Paste the key'} className="field min-w-0 flex-1" value={value} onChange={(e) => setValue(e.target.value)} />
-        <button className="btn" disabled={save.busy || !value.trim()}>
+        <Input type="password" autoComplete="off" spellCheck={false} aria-label={`${info.label} API key`} placeholder={state?.set ? 'Paste a new key to replace it' : 'Paste the key'} className="min-w-0 flex-1" value={value} onChange={(e) => setValue(e.target.value)} />
+        <Button variant="outline" type="submit" disabled={save.busy || !value.trim()}>
           Save
-        </button>
-        <button type="button" className="btn" disabled={test.busy || !state?.set} onClick={async () => setResult((await test.run(() => api<{ ok: boolean; message: string }>('/api/admin/keys/test', { method: 'POST', body: { name: info.name } }))) ?? null)}>
+        </Button>
+        <Button variant="outline" type="button" disabled={test.busy || !state?.set} onClick={async () => setResult((await test.run(() => api<{ ok: boolean; message: string }>('/api/admin/keys/test', { method: 'POST', body: { name: info.name } }))) ?? null)}>
           {test.busy ? 'Testing…' : 'Test'}
-        </button>
+        </Button>
         {/* A key from .env is not Kosha's to remove; one saved here is. */}
         {state?.source === 'db' && (
-          <button type="button" className="btn btn-ghost px-2 text-danger" onClick={() => api(`/api/admin/keys/${info.name}`, { method: 'DELETE' }).then(() => (toast(`Removed the ${info.label} key`), setResult(null), refresh()), toastError)}>
+          <Button variant="ghost" type="button" className="px-2 text-danger" onClick={() => api(`/api/admin/keys/${info.name}`, { method: 'DELETE' }).then(() => (toast(`Removed the ${info.label} key`), setResult(null), refresh()), toastError)}>
             Remove
-          </button>
+          </Button>
         )}
       </form>
       {result && (
@@ -490,7 +495,7 @@ function StorageForm({ stored, withMigrate }: { stored: StorageConfig; withMigra
   const text = (key: 'endpoint' | 'region' | 'bucket' | 'prefix' | 'public_base_url', label: string, placeholder = '') => (
     <label className="grid gap-1 text-sm font-medium">
       {label}
-      <input className="field" spellCheck={false} placeholder={placeholder} value={s3[key] ?? ''} onChange={(e) => setS3({ ...s3, [key]: e.target.value })} />
+      <Input spellCheck={false} placeholder={placeholder} value={s3[key] ?? ''} onChange={(e) => setS3({ ...s3, [key]: e.target.value })} />
     </label>
   );
   // The keys go only when typed: an empty field keeps what the server has.
@@ -517,14 +522,14 @@ function StorageForm({ stored, withMigrate }: { stored: StorageConfig; withMigra
       <fieldset className="space-y-1.5">
         <legend className="mb-1 text-sm font-medium">Where files go</legend>
         <label className="flex items-start gap-2 text-sm">
-          <input type="radio" name="storage-backend" className="mt-1 accent-(--accent)" checked={backend === 'local'} onChange={() => pick('local')} />
+          <input type="radio" name="storage-backend" className="mt-1 accent-(--primary)" checked={backend === 'local'} onChange={() => pick('local')} />
           <span>
             This server’s disk
             <code className="block break-all text-xs text-ink-3">{stored.local_dir}</code>
           </span>
         </label>
         <label className="flex items-start gap-2 text-sm">
-          <input type="radio" name="storage-backend" className="mt-1 accent-(--accent)" checked={backend === 's3'} onChange={() => pick('s3')} />
+          <input type="radio" name="storage-backend" className="mt-1 accent-(--primary)" checked={backend === 's3'} onChange={() => pick('s3')} />
           <span>
             S3-compatible storage
             <span className="block text-xs text-ink-3">Amazon S3, Cloudflare R2, Backblaze B2, MinIO and others.</span>
@@ -539,37 +544,36 @@ function StorageForm({ stored, withMigrate }: { stored: StorageConfig; withMigra
           {text('prefix', 'Folder inside the bucket (optional)')}
           <label className="grid gap-1 text-sm font-medium">
             Access key id
-            <input className="field" autoComplete="off" spellCheck={false} placeholder={s3.key_set ? 'Saved; type to replace' : ''} value={accessKey} onChange={(e) => setAccessKey(e.target.value)} />
+            <Input autoComplete="off" spellCheck={false} placeholder={s3.key_set ? 'Saved; type to replace' : ''} value={accessKey} onChange={(e) => setAccessKey(e.target.value)} />
           </label>
           <label className="grid gap-1 text-sm font-medium">
             Secret access key
-            <input type="password" autoComplete="off" className="field" placeholder={s3.key_set ? 'Saved; type to replace' : ''} value={secretKey} onChange={(e) => setSecretKey(e.target.value)} />
+            <Input type="password" autoComplete="off" placeholder={s3.key_set ? 'Saved; type to replace' : ''} value={secretKey} onChange={(e) => setSecretKey(e.target.value)} />
           </label>
           <label className="grid gap-1 text-sm font-medium">
             How files are served
-            <select className="field" value={s3.serve_mode} onChange={(e) => setS3({ ...s3, serve_mode: e.target.value })}>
+            <NativeSelect value={s3.serve_mode} onChange={(e) => setS3({ ...s3, serve_mode: e.target.value })}>
               {SERVE_MODES.map((m) => (
-                <option key={m.value} value={m.value}>
+                <NativeSelectOption key={m.value} value={m.value}>
                   {m.label}
-                </option>
+                </NativeSelectOption>
               ))}
-            </select>
+            </NativeSelect>
           </label>
           {text('public_base_url', 'Public address of the bucket (optional)', 'https://media.example.com')}
           <label className="flex items-center gap-2 text-sm sm:col-span-2">
-            <input type="checkbox" className="h-4 w-4 accent-(--accent)" checked={!!s3.path_style} onChange={(e) => setS3({ ...s3, path_style: e.target.checked })} />
+            <Checkbox checked={!!s3.path_style} onCheckedChange={(checked) => setS3({ ...s3, path_style: checked })} />
             Path-style addresses (needed by MinIO and some other providers)
           </label>
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <button className="btn" disabled={save.busy}>
+        <Button variant="outline" type="submit" disabled={save.busy}>
           {backend === stored.backend ? 'Save storage' : `Save and use ${BACKEND_NAME[backend]} for new files`}
-        </button>
+        </Button>
         {/* The test runs on the server's saved settings, so the S3 fields are saved first (the active storage stays as it is). */}
-        <button
+        <Button variant="outline"
           type="button"
-          className="btn"
           disabled={test.busy}
           onClick={async () =>
             setResult(
@@ -581,7 +585,7 @@ function StorageForm({ stored, withMigrate }: { stored: StorageConfig; withMigra
           }
         >
           {test.busy ? 'Testing…' : 'Test'}
-        </button>
+        </Button>
         {result && (
           <span role="status" className={`text-sm ${result.ok ? 'text-ok' : 'text-danger'}`}>
             {result.ok ? 'Works. ' : 'Did not work. '}
@@ -606,9 +610,8 @@ function Migrate({ to, prepare }: { to: Backend; prepare: () => Promise<void> })
   return (
     <div className="space-y-2 border-t border-line pt-3">
       <p className="text-sm text-ink-2">Saving above changes where new files go and copies nothing. To take the files already stored along, move them: Kosha copies every file to {BACKEND_NAME[to]}, checks the copy, and only then switches. The originals are left in place.</p>
-      <button
+      <Button variant="outline"
         type="button"
-        className="btn"
         disabled={m?.running || start.busy}
         onClick={() =>
           openOverlay({
@@ -627,13 +630,13 @@ function Migrate({ to, prepare }: { to: Backend; prepare: () => Promise<void> })
         }
       >
         Move stored files to {BACKEND_NAME[to]}
-      </button>
+      </Button>
       {m && (m.running || m.total != null) && (
         <div role="status" className="text-sm">
           <p>
             {m.running ? 'Moving' : m.switched ? 'Moved' : 'Stopped'}: {(m.copied ?? 0).toLocaleString()} of {(m.total ?? 0).toLocaleString()} files{m.failed ? `, ${m.failed.toLocaleString()} failed` : ''}.{m.message ? ` ${m.message}` : ''}
           </p>
-          <progress className="mt-1 h-1.5 w-full accent-(--accent)" value={m.copied ?? 0} max={m.total || 1} />
+          <progress className="mt-1 h-1.5 w-full accent-(--primary)" value={m.copied ?? 0} max={m.total || 1} />
         </div>
       )}
       {start.error != null && <ErrorNote error={start.error} what="Moving stored files" />}
@@ -703,16 +706,16 @@ export function Import() {
       <div className="flex flex-wrap items-center gap-2">
         {/* Keyed so the field empties after an import. */}
         <input key={done ? `done${done.created}` : 'file'} type="file" accept=".csv,.html,.htm,text/csv,text/html" aria-label="File to import" className="min-w-0 flex-1 text-sm file:mr-2 file:rounded-md file:border file:border-line file:bg-surface file:px-2 file:py-1 file:text-sm file:text-ink" onChange={(e) => (setFile(e.target.files?.[0] ?? null), setPreview(null), setDone(null))} />
-        <select aria-label="File format" className="field" value={format} onChange={(e) => (setFormat(e.target.value), setPreview(null))}>
+        <NativeSelect aria-label="File format" value={format} onChange={(e) => (setFormat(e.target.value), setPreview(null))}>
           {IMPORT_FORMATS.map((f) => (
-            <option key={f.value} value={f.value}>
+            <NativeSelectOption key={f.value} value={f.value}>
               {f.label}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
-        <button className="btn" disabled={!file || send.busy}>
+        </NativeSelect>
+        <Button variant="outline" type="submit" disabled={!file || send.busy}>
           {send.busy && !preview ? 'Reading…' : 'Preview'}
-        </button>
+        </Button>
       </div>
       {!caps.import && send.error == null && <p className="text-sm text-ink-3">Importing is not available on this server yet.</p>}
       {send.error != null && <ErrorNote error={send.error} what="Importing a file" />}
@@ -740,9 +743,9 @@ export function Import() {
               </ul>
             </details>
           )}
-          <button type="button" className="btn btn-primary" disabled={send.busy || preview.created === 0} onClick={() => void post(false)}>
+          <Button type="button" disabled={send.busy || preview.created === 0} onClick={() => void post(false)}>
             {send.busy ? 'Importing…' : `Import ${preview.created.toLocaleString()} item${preview.created === 1 ? '' : 's'}`}
-          </button>
+          </Button>
         </div>
       )}
       {done && (
@@ -772,11 +775,11 @@ export function Export() {
       <p className="text-sm text-ink-2">Download everything, or only what a search finds. CSV and HTML open in other bookmark tools; JSON holds every field.</p>
       <label className="grid gap-1 text-sm font-medium">
         Only items matching (leave empty for everything)
-        <input className="field" spellCheck={false} placeholder="A search, for example #AI/Agents saved:2026" value={q} onChange={(e) => setQ(e.target.value)} />
+        <Input spellCheck={false} placeholder="A search, for example #AI/Agents saved:2026" value={q} onChange={(e) => setQ(e.target.value)} />
       </label>
       <div className="flex flex-wrap gap-2">
         {EXPORT_FORMATS.map((f) => (
-          <a key={f.value} className="btn" href={href(f.value)} download>
+          <a key={f.value} className={buttonVariants({ variant: 'outline' })} href={href(f.value)} download>
             Export {q.trim() ? 'this search' : 'everything'} as {f.label}
           </a>
         ))}

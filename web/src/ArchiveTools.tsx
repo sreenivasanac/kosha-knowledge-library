@@ -1,4 +1,5 @@
 /** Archive page extras: "Remove from sources" through the browser extension, and permanent delete. */
+import { Button } from '@/components/ui/button';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { api, invalidateLibrary, useCapabilities } from './api';
@@ -112,13 +113,12 @@ export function ArchiveTools() {
       <p className="text-sm text-ink-2">Un-bookmarks the archived items at X and LinkedIn through the browser extension, a few seconds apart. Kosha deletes its own copy only for items the extension confirms.</p>
       {!caps.removals && <Unavailable what="Removal at the source" />}
       <div className="flex flex-wrap items-center gap-3">
-        <button
-          className="btn btn-danger"
+        <Button variant="destructive"
           disabled={!connected || !caps.removals || running || waiting === 0}
           onClick={() => openOverlay({ kind: 'confirm', danger: true, title: 'Remove archived items from their sources?', body: `${waiting ?? 'The'} archived item${waiting === 1 ? '' : 's'} will be un-bookmarked at the source, then deleted from Kosha once confirmed.`, action: 'Remove from sources', run: start })}
         >
           Remove from sources
-        </button>
+        </Button>
         <span className="text-sm text-ink-2" role="status" hidden={!caps.removals}>
           {connected ? `Extension connected (version ${ping.data?.version ?? '?'})` : `Extension not connected${getExtensionId() ? '' : ': set its id in Settings'}`}
           {waiting != null && ` · ${waiting} waiting`}
@@ -126,7 +126,7 @@ export function ArchiveTools() {
       </div>
       {progress && (
         <div className="space-y-1.5 text-sm" role="status" aria-live="polite">
-          <progress className="h-2 w-full accent-(--accent)" max={Math.max(progress.total, 1)} value={progress.done} aria-label="Removal progress" />
+          <progress className="h-2 w-full accent-(--primary)" max={Math.max(progress.total, 1)} value={progress.done} aria-label="Removal progress" />
           <p>
             {running && silent ? `The extension stopped answering, so the state of this run is not known (last seen: ${progress.done} of ${progress.total}). Still checking; if this stays, reload the extension in chrome://extensions.` : running ? `Removing ${progress.done} of ${progress.total}…` : progress.status === 'error' ? `Stopped: ${progress.note ?? 'error'}` : 'Finished.'} {progress.removed} removed, {progress.already_gone} already gone, {progress.failed} failed
             {progress.deferred ? `, ${progress.deferred} left for the next run` : ''}

@@ -1,4 +1,7 @@
 /** Everything that opens over the page: one at a time, chosen by the store's `overlay`. Plus the toasts. */
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -6,25 +9,28 @@ import { undo } from './actions';
 import { api, invalidateLibrary, useCapabilities, useLists, type Media } from './api';
 import { JEV_DEFAULT_THRESHOLD, JEV_EXAMPLE_QUESTION, MEDIA_TEXT_CAREFUL_USD } from './constants';
 import { usd } from './format';
+import { AlertDialogDescription } from '@/components/ui/alert-dialog';
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from '@/components/ui/command';
 import { ACTIONS, type Area } from './keymap';
 import { currentSearch, goQuery, pathname, setSearch, withDefaults } from './nav';
 import { quoteValue } from './query';
 import { Palette } from './Palette';
-import { closeOverlay, toast, toastError, useStore, type Overlay } from './store';
+import { Toast, ToastAction, ToastContent, ToastPortal, ToastProvider, ToastTitle, ToastViewport, toast as toastManager, useToastManager } from '@/components/ui/toast';
+import { closeOverlay, toast, toastError, useStore, type Overlay, type Toast as ToastExtra } from './store';
 import { TagPicker } from './TagPicker';
 import { ErrorNote, Keys, Modal, Unavailable, useBindings, useHint } from './ui';
 
 function Frame({ title, children, footer }: { title: string; children: ReactNode; footer?: ReactNode }) {
   return (
     <>
-      <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
+      <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-2.5">
         <h2 className="font-semibold">{title}</h2>
-        <button type="button" className="btn btn-ghost h-7 w-7 justify-center px-0" aria-label="Close" onClick={closeOverlay}>
+        <Button variant="ghost" type="button" className="h-7 w-7 justify-center px-0" aria-label="Close" onClick={closeOverlay}>
           <X size={15} />
-        </button>
+        </Button>
       </div>
-      <div className="max-h-[72vh] space-y-3 overflow-y-auto px-4 py-3">{children}</div>
-      {footer && <div className="flex justify-end gap-2 border-t border-line px-4 py-2.5">{footer}</div>}
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">{children}</div>
+      {footer && <div className="flex shrink-0 justify-end gap-2 border-t border-line px-4 py-2.5">{footer}</div>}
     </>
   );
 }
@@ -33,7 +39,7 @@ function Help() {
   const bindings = useBindings();
   const areas = [...new Set(ACTIONS.map((a) => a.area))] as Area[];
   return (
-    <Modal label="Keyboard shortcuts" className="mt-[5vh]! max-h-[90vh]! w-[min(72rem,calc(100vw-1.5rem))]">
+    <Modal label="Keyboard shortcuts" className="top-[5vh] max-h-[90vh] w-[min(72rem,calc(100vw-1.5rem))]">
       <Frame title="Keyboard shortcuts">
         <div className="gap-x-8 sm:columns-2 lg:columns-3">
           {areas.map((area) => (
@@ -61,17 +67,17 @@ function Help() {
 function Confirm({ o }: { o: Extract<Overlay, { kind: 'confirm' }> }) {
   const [busy, setBusy] = useState(false);
   return (
-    <Modal label={o.title} className="w-[min(30rem,calc(100vw-1.5rem))]">
+    <Modal alert label={o.title} className="w-[min(30rem,calc(100vw-1.5rem))]">
       <Frame
         title={o.title}
         footer={
           <>
-            <button className="btn" onClick={closeOverlay}>
+            <Button variant="outline" onClick={closeOverlay}>
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               data-autofocus
-              className={`btn ${o.danger ? 'btn-danger' : 'btn-primary'}`}
+              variant={o.danger ? 'destructive' : 'default'}
               disabled={busy}
               onClick={async () => {
                 setBusy(true);
@@ -80,11 +86,11 @@ function Confirm({ o }: { o: Extract<Overlay, { kind: 'confirm' }> }) {
               }}
             >
               {busy ? 'Working…' : o.action}
-            </button>
+            </Button>
           </>
         }
       >
-        <p className="text-sm text-ink-2">{o.body}</p>
+        <AlertDialogDescription className="text-ink-2">{o.body}</AlertDialogDescription>
       </Frame>
     </Modal>
   );
@@ -94,11 +100,9 @@ function Lists({ ids }: { ids: number[] }) {
   const caps = useCapabilities();
   const lists = useLists();
   const [text, setText] = useState('');
-  const [active, setActive] = useState(0);
   const shown = lists.filter((l) => l.name.toLowerCase().includes(text.trim().toLowerCase()));
   const canCreate = text.trim() && !lists.some((l) => l.name.toLowerCase() === text.trim().toLowerCase());
   const rows = [...shown.map((l) => ({ id: l.id as number | null, name: l.name, count: l.count })), ...(canCreate ? [{ id: null, name: text.trim(), count: undefined }] : [])];
-  const at = Math.min(active, Math.max(rows.length - 1, 0));
 
   async function add(row: (typeof rows)[number] | undefined) {
     if (!row) return;
@@ -119,34 +123,21 @@ function Lists({ ids }: { ids: number[] }) {
           <Unavailable what="Lists" />
         ) : (
           <>
-            <input
-              data-autofocus
-              aria-label="Find or name a list"
-              placeholder="Find a list, or type a new name"
-              value={text}
-              onChange={(e) => (setText(e.target.value), setActive(0))}
-              onKeyDown={(e) => {
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setActive((at + 1) % Math.max(rows.length, 1));
-                }
-                else if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setActive((at - 1 + rows.length) % Math.max(rows.length, 1));
-                }
-                else if (e.key === 'Enter') void add(rows[at]);
-              }}
-              className="field w-full"
-            />
-            <ul role="listbox" aria-label="Lists">
-              {rows.length === 0 && <li className="py-2 text-sm text-ink-3">No lists yet. Type a name to make the first one.</li>}
-              {rows.map((r, i) => (
-                <li key={r.id ?? 'new'} role="option" aria-selected={i === at} onMouseMove={() => i !== at && setActive(i)} onClick={() => void add(r)} className={`flex cursor-pointer items-center justify-between rounded px-2 py-1.5 text-sm ${i === at ? 'bg-accent-soft' : ''}`}>
-                  <span>{r.id == null ? `Create the list “${r.name}”` : r.name}</span>
-                  <span className="text-xs tabular-nums text-ink-3">{r.count?.toLocaleString()}</span>
-                </li>
-              ))}
-            </ul>
+            {/* Narrowed above, with "Create" as the last row; cmdk gives the arrow keys, Enter and the active row. */}
+            <Command shouldFilter={false} loop label="Find or name a list" className="-mx-4 -my-3 h-auto w-auto">
+              <CommandInput data-autofocus aria-label="Find or name a list" placeholder="Find a list, or type a new name" value={text} onValueChange={setText} />
+              <CommandList aria-label="Lists">
+                <CommandEmpty>No lists yet. Type a name to make the first one.</CommandEmpty>
+                <CommandGroup>
+                  {rows.map((r) => (
+                    <CommandItem key={r.id ?? 'new'} value={String(r.id ?? 'new')} onSelect={() => void add(r)}>
+                      <span className="min-w-0 flex-1 truncate">{r.id == null ? `Create the list “${r.name}”` : r.name}</span>
+                      <CommandShortcut>{r.count?.toLocaleString()}</CommandShortcut>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              </CommandList>
+            </Command>
           </>
         )}
       </Frame>
@@ -196,12 +187,12 @@ function Jev({ question: initial = '' }: { question?: string }) {
           title="Jev check on this result"
           footer={
             <>
-              <button type="button" className="btn" onClick={closeOverlay}>
+              <Button variant="outline" type="button" onClick={closeOverlay}>
                 Cancel
-              </button>
-              <button className="btn btn-primary" disabled={busy || !question.trim() || !caps.jev}>
+              </Button>
+              <Button type="submit" disabled={busy || !question.trim() || !caps.jev}>
                 {busy ? 'Working…' : estimate ? `Run for ${usd(estimate.estimate_usd)}` : 'Estimate the cost'}
-              </button>
+              </Button>
             </>
           }
         >
@@ -209,14 +200,14 @@ function Jev({ question: initial = '' }: { question?: string }) {
           <p className="text-sm text-ink-2">Asks a yes/no question of each item in {s.q ? <code className="rounded bg-sunken px-1">{s.q}</code> : 'the whole library'} and keeps the ones that pass.</p>
           <label className="block text-sm font-medium">
             Question
-            <input data-autofocus className="field mt-1 w-full" placeholder={JEV_EXAMPLE_QUESTION} value={question} onChange={(e) => (setQuestion(e.target.value), setEstimate(null))} aria-describedby="jev-hint" />
+            <Input data-autofocus className="mt-1 w-full" placeholder={JEV_EXAMPLE_QUESTION} value={question} onChange={(e) => (setQuestion(e.target.value), setEstimate(null))} aria-describedby="jev-hint" />
           </label>
           <p id="jev-hint" className="text-sm text-ink-3">
             Jev reads literally. Write a full sentence that says what counts, for example “{JEV_EXAMPLE_QUESTION}” A fragment such as “about RAG?” leaves most items undecided.
           </p>
           <label className="block text-sm font-medium">
             Keep items scoring at least {threshold.toFixed(2)}
-            <input type="range" min={0.05} max={0.95} step={0.05} value={threshold} onChange={(e) => (setThreshold(Number(e.target.value)), setEstimate(null))} className="mt-1 block w-full accent-(--accent)" />
+            <input type="range" min={0.05} max={0.95} step={0.05} value={threshold} onChange={(e) => (setThreshold(Number(e.target.value)), setEstimate(null))} className="mt-1 block w-full accent-(--primary)" />
           </label>
           {estimate && (
             <p role="status" className="rounded-md bg-sunken px-3 py-2 text-sm">
@@ -280,12 +271,12 @@ function MediaText({ ids }: { ids: number[] | 'all' }) {
         title="Get media text"
         footer={
           <>
-            <button data-autofocus className="btn" onClick={closeOverlay}>
+            <Button variant="outline" data-autofocus onClick={closeOverlay}>
               Cancel
-            </button>
-            <button ref={startButton} className={`btn ${careful ? 'btn-danger' : 'btn-primary'}`} disabled={busy || !e || e.n_media === 0} onClick={start}>
+            </Button>
+            <Button ref={startButton} variant={careful ? 'destructive' : 'default'} disabled={busy || !e || e.n_media === 0} onClick={start}>
               {busy ? 'Starting…' : e ? `Start ${e.n_media.toLocaleString()} file${e.n_media === 1 ? '' : 's'} for about ${usd(e.estimate_usd)}` : 'Start'}
-            </button>
+            </Button>
           </>
         }
       >
@@ -295,7 +286,7 @@ function MediaText({ ids }: { ids: number[] | 'all' }) {
         {!caps.mediaText ? (
           <Unavailable what="Media text" />
         ) : estimate.isFetching ? (
-          <div className="skeleton h-16" aria-busy="true" />
+          <Skeleton className="h-16" aria-busy="true" />
         ) : estimate.error || !e ? (
           <ErrorNote error={estimate.error} retry={() => void estimate.refetch()} what="Media text" />
         ) : (
@@ -345,12 +336,12 @@ function SaveView({ name: initial = '' }: { name?: string }) {
           title="Save this search as a view"
           footer={
             <>
-              <button type="button" className="btn" onClick={closeOverlay}>
+              <Button variant="outline" type="button" onClick={closeOverlay}>
                 Cancel
-              </button>
-              <button className="btn btn-primary" disabled={!name.trim()}>
+              </Button>
+              <Button type="submit" disabled={!name.trim()}>
                 Save view
-              </button>
+              </Button>
             </>
           }
         >
@@ -359,7 +350,7 @@ function SaveView({ name: initial = '' }: { name?: string }) {
           </p>
           <label className="block text-sm font-medium">
             Name
-            <input data-autofocus className="field mt-1 w-full" value={name} onChange={(e) => setName(e.target.value)} />
+            <Input data-autofocus className="mt-1 w-full" value={name} onChange={(e) => setName(e.target.value)} />
           </label>
         </Frame>
       </form>
@@ -390,16 +381,16 @@ function RenameList({ id, name: initial }: { id: number; name: string }) {
           title={`Rename the list ${initial}`}
           footer={
             <>
-              <button type="button" className="btn" onClick={closeOverlay}>
+              <Button variant="outline" type="button" onClick={closeOverlay}>
                 Cancel
-              </button>
-              <button className="btn btn-primary" disabled={!name.trim() || name.trim() === initial}>
+              </Button>
+              <Button type="submit" disabled={!name.trim() || name.trim() === initial}>
                 Rename
-              </button>
+              </Button>
             </>
           }
         >
-          <input data-autofocus aria-label="List name" className="field w-full" value={name} onChange={(e) => setName(e.target.value)} />
+          <Input data-autofocus aria-label="List name" className="w-full" value={name} onChange={(e) => setName(e.target.value)} />
         </Frame>
       </form>
     </Modal>
@@ -417,7 +408,7 @@ function Lightbox({ media, index }: { media: Media[]; index: number }) {
   const m = media[at];
   const arrow = 'absolute top-1/2 grid h-10 w-10 -translate-y-1/2 place-items-center rounded-full bg-black/60 text-white hover:bg-black/80';
   return (
-    <Modal label={`Photo ${at + 1} of ${media.length}`} className="mt-[4vh]! max-h-[92vh]! w-fit! max-w-[96vw] border-0! bg-transparent! shadow-none!">
+    <Modal label={`Photo ${at + 1} of ${media.length}`} className="top-[4vh] max-h-[92vh] w-fit max-w-[96vw]! border-0 bg-transparent shadow-none">
       <div className="relative">
         <img src={m.url} alt={m.alt_text ?? ''} className="max-h-[92vh] max-w-[96vw] rounded-lg object-contain" />
         <button className="absolute right-2 top-2 grid h-9 w-9 place-items-center rounded-full bg-black/60 text-white hover:bg-black/80" aria-label="Close" onClick={closeOverlay}>
@@ -468,21 +459,35 @@ export function Overlays() {
   }
 }
 
-export function Toasts() {
-  const toasts = useStore((s) => s.toasts);
+/** The toast itself: Kosha's dark pill at the bottom centre, drawn with the shadcn (Base UI) toast parts. */
+function ToastList() {
+  const { toasts } = useToastManager();
   const hint = useHint();
-  return (
-    <div aria-live="polite" className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-2 max-sm:bottom-16">
-      {toasts.map((t) => (
-        <div key={t.id} role="status" className={`pointer-events-auto flex items-center gap-3 rounded-lg border bg-ink px-3 py-2 text-sm text-bg shadow-pop ${t.error ? 'border-danger' : 'border-transparent'}`}>
-          <span>{t.text}</span>
-          {t.undoBatch != null && (
-            <button className="font-semibold underline underline-offset-2" title={hint('Undo', 'undo')} onClick={() => void undo(t.undoBatch)}>
+  return toasts.map((t) => {
+    const undoBatch = (t.data as Partial<ToastExtra> | undefined)?.undoBatch;
+    return (
+      <Toast key={t.id} toast={t} className="right-auto left-1/2 w-max max-w-full -translate-x-1/2 rounded-lg border-transparent bg-ink text-bg shadow-pop data-[type=error]:border-danger">
+        <ToastContent className="px-3 py-2">
+          <ToastTitle className="font-normal" />
+          {undoBatch != null && (
+            <ToastAction render={<button type="button" />} className="text-sm font-semibold underline underline-offset-2" title={hint('Undo', 'undo')} onClick={() => void undo(undoBatch)}>
               Undo
-            </button>
+            </ToastAction>
           )}
-        </div>
-      ))}
-    </div>
+        </ToastContent>
+      </Toast>
+    );
+  });
+}
+
+export function Toasts() {
+  return (
+    <ToastProvider toastManager={toastManager}>
+      <ToastPortal>
+        <ToastViewport className="max-w-lg max-sm:bottom-16 sm:inset-x-4 sm:mx-auto sm:w-auto">
+          <ToastList />
+        </ToastViewport>
+      </ToastPortal>
+    </ToastProvider>
   );
 }

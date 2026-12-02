@@ -1,4 +1,7 @@
 /** The pages before the app: sign in, first-run setup, sign up, and setting a new password from a reset link. */
+import { Button, buttonVariants } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
+import { Input } from '@/components/ui/input';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router';
 import { useState, type FormEvent, type ReactNode } from 'react';
@@ -34,7 +37,7 @@ function AuthFrame({ title, intro, children, footer }: { title: string; intro?: 
 const field = (label: string, props: React.InputHTMLAttributes<HTMLInputElement>) => (
   <label className="grid gap-1 text-sm font-medium">
     {label}
-    <input required className="field h-10" {...props} />
+    <Input required className="h-10" {...props} />
   </label>
 );
 
@@ -75,14 +78,14 @@ export function Login() {
           {canSignUp(config.signups, undefined) && (
             <p>
               No account yet?{' '}
-              <Link to="/signup" className="text-accent hover:underline">
+              <Link to="/signup" className="text-primary hover:underline">
                 Create one
               </Link>
             </p>
           )}
           {config.landing && (
             <p>
-              <Link to="/" className="text-accent hover:underline">
+              <Link to="/" className="text-primary hover:underline">
                 What is {APP_NAME}?
               </Link>
             </p>
@@ -105,9 +108,9 @@ export function Login() {
             {error}
           </p>
         )}
-        <button className="btn btn-primary h-10 w-full justify-center" disabled={busy}>
+        <Button type="submit" className="h-10 w-full justify-center" disabled={busy}>
           {busy ? 'Signing in…' : 'Sign in'}
-        </button>
+        </Button>
       </form>
       {/* The owner published these on purpose: the demo account is for anyone to try. */}
       {config.demo && (
@@ -120,9 +123,9 @@ export function Login() {
             <dt className="text-ink-3">Password</dt>
             <dd className="break-all">{config.demo.password}</dd>
           </dl>
-          <button type="button" className="btn w-full justify-center" disabled={busy} onClick={() => void signIn(config.demo!.email, config.demo!.password)}>
+          <Button variant="outline" type="button" className="w-full justify-center" disabled={busy} onClick={() => void signIn(config.demo!.email, config.demo!.password)}>
             Open the demo
-          </button>
+          </Button>
         </section>
       )}
     </AuthFrame>
@@ -157,9 +160,9 @@ function AccountForm({ submit, action, busyLabel, what }: { submit: (body: { nam
       {field('Email', { name: 'email', type: 'email', autoComplete: 'username' })}
       <NewPasswordField value={password} onChange={setPassword} />
       {create.error != null && <ErrorNote error={create.error} what={what} />}
-      <button className="btn btn-primary h-10 w-full justify-center" disabled={create.busy}>
+      <Button type="submit" className="h-10 w-full justify-center" disabled={create.busy}>
         {create.busy ? busyLabel : action}
-      </button>
+      </Button>
     </form>
   );
 }
@@ -175,7 +178,7 @@ export function Setup() {
 const signInLink = (
   <p>
     Already have an account?{' '}
-    <Link to="/login" className="text-accent hover:underline">
+    <Link to="/login" className="text-primary hover:underline">
       Sign in
     </Link>
   </p>
@@ -190,7 +193,7 @@ export function Signup() {
       <AuthFrame title="Sign-up is closed" intro={config.signups === 'invite' ? 'This server takes new accounts by invitation. Ask its admin for an invite link.' : 'This server does not take new accounts. Its admin can create one for you.'} footer={signInLink}>
         <p className="text-sm text-ink-2">
           {APP_NAME} is free to run yourself:{' '}
-          <a className="text-accent hover:underline" href={LINKS.readme}>
+          <a className="text-primary hover:underline" href={LINKS.readme}>
             how to self-host
           </a>
           .
@@ -214,7 +217,7 @@ export function Reset() {
   if (!token || done)
     return (
       <AuthFrame title={done ? 'Password changed' : 'This reset link is incomplete'} intro={done ? 'Sign in with your new password.' : 'Open the whole link you were sent, or ask the admin for a new one.'}>
-        <Link to="/login" className="btn btn-primary h-10 w-full justify-center">
+        <Link to="/login" className={cn(buttonVariants(), 'h-10 w-full')}>
           Sign in
         </Link>
       </AuthFrame>
@@ -230,9 +233,9 @@ export function Reset() {
       >
         <NewPasswordField label="New password" value={password} onChange={setPassword} />
         {reset.error != null && <ErrorNote error={reset.error} what="Resetting a password" />}
-        <button className="btn btn-primary h-10 w-full justify-center" disabled={reset.busy}>
+        <Button type="submit" className="h-10 w-full justify-center" disabled={reset.busy}>
           {reset.busy ? 'Saving…' : 'Set password'}
-        </button>
+        </Button>
       </form>
     </AuthFrame>
   );

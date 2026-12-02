@@ -1,4 +1,7 @@
 /** Ask (`g k`): a question answered from the library, with the cited items as normal cards and how the search went. */
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
@@ -81,14 +84,14 @@ function InlineText({ parts }: { parts: Inline[] }) {
         if (p.kind === 'code') return <code key={i} className="rounded bg-sunken px-1 text-[0.9em]">{p.text}</code>;
         if (p.kind === 'link')
           return (
-            <a key={i} href={p.href} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
+            <a key={i} href={p.href} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
               {p.text}
             </a>
           );
         if (p.kind === 'cite')
           return (
             // A citation moves the focus ribbon to the cited card below.
-            <button key={i} className="mx-0.5 rounded bg-accent-soft px-1 text-xs font-semibold tabular-nums text-accent hover:underline" title="Show the cited item" onClick={() => focusItem(p.id)}>
+            <button key={i} className="mx-0.5 rounded bg-accent px-1 text-xs font-semibold tabular-nums text-primary hover:underline" title="Show the cited item" onClick={() => focusItem(p.id)}>
               {p.id}
             </button>
           );
@@ -188,10 +191,10 @@ export function AskPage() {
           }}
         >
           {/* Keyed by the question in the URL, so Back and the palette's Ask show the question that was asked. */}
-          <input key={question} name="question" required autoFocus={!question} defaultValue={question} aria-label="Your question" placeholder="What have I saved about evaluating RAG systems?" className="field h-10 flex-1 text-base" />
-          <button className="btn btn-primary h-10" disabled={ask.isFetching}>
+          <Input key={question} name="question" required autoFocus={!question} defaultValue={question} aria-label="Your question" placeholder="What have I saved about evaluating RAG systems?" className="h-10 flex-1 text-base" />
+          <Button type="submit" className="h-10" disabled={ask.isFetching}>
             Ask
-          </button>
+          </Button>
         </form>
         <p className="mt-1.5 text-sm text-ink-3">Kosha searches your library in a few steps, then answers from what it found and shows those items.</p>
 
@@ -200,9 +203,9 @@ export function AskPage() {
             <div className="space-y-2">
               <Unavailable what="Ask" />
               {question && (
-                <button className="btn" onClick={() => goQuery(question)}>
+                <Button variant="outline" onClick={() => goQuery(question)}>
                   Search for “{question}” instead
-                </button>
+                </Button>
               )}
             </div>
           ) : ask.isFetching ? (
@@ -212,9 +215,9 @@ export function AskPage() {
                   <Steps steps={live} />
                 </div>
               )}
-              <div className="skeleton h-5 w-11/12" />
-              <div className="skeleton h-5 w-4/5" />
-              <div className="skeleton h-5 w-2/3" />
+              <Skeleton className="h-5 w-11/12" />
+              <Skeleton className="h-5 w-4/5" />
+              <Skeleton className="h-5 w-2/3" />
             </div>
           ) : ask.error ? (
             <ErrorNote error={ask.error} retry={() => void ask.refetch()} />
@@ -242,7 +245,7 @@ export function AskPage() {
             {ids.length} cited item{ids.length === 1 ? '' : 's'}
           </h2>
           {cited.isPending ? (
-            <div className={`${COLUMN} skeleton h-40`} aria-busy="true" />
+            <Skeleton className={`${COLUMN} h-40`} aria-busy="true" />
           ) : cited.error ? (
             <div className={COLUMN}>
               <ErrorNote error={cited.error} retry={() => void cited.refetch()} />

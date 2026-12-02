@@ -1,4 +1,7 @@
 /** Reader drawer: one item in full (or its thread), with note, tags, media text and metadata. The list stays visible behind it. */
+import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Textarea } from '@/components/ui/textarea';
 import { useQuery } from '@tanstack/react-query';
 import { Archive, ArchiveRestore, ChevronDown, ChevronUp, CircleCheck, ExternalLink, RefreshCw, Star, Tag, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -11,7 +14,7 @@ import { Engagement, ItemFull, SourceIcon, TagRow } from './ItemCard';
 import { setSearch } from './nav';
 import { getState, openOverlay, toastError, useStore } from './store';
 import { languageName, summaryParts } from './text';
-import { ErrorNote, useHint } from './ui';
+import { ErrorNote, Hint, useHint } from './ui';
 
 /** The last `n` press the note field answered (see `noteFocus` in the store). */
 let noteFocusHandled = 0;
@@ -34,7 +37,7 @@ function NoteEditor({ item }: { item: Item }) {
   );
   const save = () => void saver(text.trim());
   return (
-    <textarea
+    <Textarea
       ref={ref}
       aria-label="Note"
       title={hint('Edit note', 'item.note')}
@@ -44,7 +47,7 @@ function NoteEditor({ item }: { item: Item }) {
       onChange={(e) => setText(e.target.value)}
       onBlur={save}
       onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === 'Enter' && e.currentTarget.blur()}
-      className="field w-full resize-y"
+      className="w-full resize-y"
     />
   );
 }
@@ -133,46 +136,46 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
   return (
     <aside data-drawer aria-label="Reader" className="fixed inset-y-0 right-0 z-30 flex w-full sm:w-(--drawer-w) flex-col border-l border-line bg-surface shadow-pop">
       <div className="flex items-center gap-0.5 border-b border-line px-2 py-1.5">
-        <button className={iconButton} onClick={() => runAction('move.prev')} title={hint('Previous item', 'move.prev')} aria-label="Previous item">
+        <Hint label={'Previous item'} action="move.prev"><button className={iconButton} onClick={() => runAction('move.prev')} aria-label="Previous item">
           <ChevronUp size={17} />
-        </button>
-        <button className={iconButton} onClick={() => runAction('move.next')} title={hint('Next item', 'move.next')} aria-label="Next item">
+        </button></Hint>
+        <Hint label={'Next item'} action="move.next"><button className={iconButton} onClick={() => runAction('move.next')} aria-label="Next item">
           <ChevronDown size={17} />
-        </button>
+        </button></Hint>
         <span className="flex-1" />
         {item && (
           <>
-            <button className={iconButton} aria-pressed={item.starred} title={hint(item.starred ? 'Unstar' : 'Star', 'item.star')} aria-label="Star" onClick={() => void bulk([item.id], { starred: !item.starred }, item.starred ? 'Unstarred' : 'Starred')}>
+            <Hint label={item.starred ? 'Unstar' : 'Star'} action="item.star"><button className={iconButton} aria-pressed={item.starred} aria-label="Star" onClick={() => void bulk([item.id], { starred: !item.starred }, item.starred ? 'Unstarred' : 'Starred')}>
               <Star size={16} className={item.starred ? 'fill-mark text-mark' : ''} />
-            </button>
-            <button className={iconButton} aria-pressed={item.read} title={hint(item.read ? 'Mark unread' : 'Mark read', 'item.read')} aria-label="Read" onClick={() => void bulk([item.id], { read: !item.read }, item.read ? 'Marked unread' : 'Marked read')}>
+            </button></Hint>
+            <Hint label={item.read ? 'Mark unread' : 'Mark read'} action="item.read"><button className={iconButton} aria-pressed={item.read} aria-label="Read" onClick={() => void bulk([item.id], { read: !item.read }, item.read ? 'Marked unread' : 'Marked read')}>
               <CircleCheck size={16} className={item.read ? 'text-ok' : ''} />
-            </button>
-            <button className={iconButton} title={hint('Add a tag', 'item.tag')} aria-label="Add a tag" onClick={() => openOverlay({ kind: 'picker', mode: 'add', ids: [item.id] })}>
+            </button></Hint>
+            <Hint label={'Add a tag'} action="item.tag"><button className={iconButton} aria-label="Add a tag" onClick={() => openOverlay({ kind: 'picker', mode: 'add', ids: [item.id] })}>
               <Tag size={16} />
-            </button>
-            <button className={iconButton} title={hint(item.archived ? 'Restore' : 'Move to Archive', 'item.archive')} aria-label={item.archived ? 'Restore' : 'Archive'} onClick={() => setArchived([item.id], !item.archived)}>
+            </button></Hint>
+            <Hint label={item.archived ? 'Restore' : 'Move to Archive'} action="item.archive"><button className={iconButton} aria-label={item.archived ? 'Restore' : 'Archive'} onClick={() => setArchived([item.id], !item.archived)}>
               {item.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}
-            </button>
+            </button></Hint>
             {item.url && (
-              <a className={iconButton} href={item.url} target="_blank" rel="noopener noreferrer" title={hint('Open the original', 'item.openOriginal')} aria-label="Open the original">
+              <Hint label={'Open the original'} action="item.openOriginal"><a className={iconButton} href={item.url} target="_blank" rel="noopener noreferrer" aria-label="Open the original">
                 <ExternalLink size={16} />
-              </a>
+              </a></Hint>
             )}
           </>
         )}
         {/* Set apart from the actions on the item, at the far right where a panel's close is looked for. */}
         <span className="mx-1 h-5 w-px bg-line" />
-        <button className={iconButton} onClick={onClose} title={hint('Close', 'escape')} aria-label="Close the reader">
+        <Hint label={'Close'} action="escape"><button className={iconButton} onClick={onClose} aria-label="Close the reader">
           <X size={17} />
-        </button>
+        </button></Hint>
       </div>
 
       <div className="flex-1 space-y-6 overflow-y-auto px-5 py-4">
         {query.isPending ? (
           <div className="space-y-3" aria-busy="true">
-            <div className="skeleton h-10 w-2/3" />
-            <div className="skeleton h-40" />
+            <Skeleton className="h-10 w-2/3" />
+            <Skeleton className="h-40" />
           </div>
         ) : query.error || !item ? (
           <ErrorNote error={query.error ?? 'This item could not be loaded.'} retry={() => void query.refetch()} />
@@ -182,13 +185,13 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
               <p className="text-sm text-ink-2">
                 Replying to {item.reply_to.author_handle ? `@${item.reply_to.author_handle}` : 'a post'}.{' '}
                 {item.reply_to.item_id ? (
-                  <button className="text-accent hover:underline" onClick={() => setSearch({ item: item.reply_to!.item_id! })}>
+                  <button className="text-primary hover:underline" onClick={() => setSearch({ item: item.reply_to!.item_id! })}>
                     Show that post
                   </button>
                 ) : item.reply_to.target_state === 'unavailable' ? (
                   'That post is unavailable.'
                 ) : item.source === 'x' ? (
-                  <a className="text-accent hover:underline" href={`https://x.com/i/status/${item.reply_to.source_id}`} target="_blank" rel="noopener noreferrer">
+                  <a className="text-primary hover:underline" href={`https://x.com/i/status/${item.reply_to.source_id}`} target="_blank" rel="noopener noreferrer">
                     Open that post at the source
                   </a>
                 ) : null}
@@ -205,7 +208,7 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
                       </span>
                       {/* Keys act on the post the reader shows; this makes another post of the thread that one. */}
                       {t.id !== item.id && (
-                        <button className="text-accent hover:underline" onClick={() => setSearch({ item: t.id })}>
+                        <button className="text-primary hover:underline" onClick={() => setSearch({ item: t.id })}>
                           Open
                         </button>
                       )}
@@ -229,9 +232,9 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
               <Heading>Tags</Heading>
               <div className="flex flex-wrap items-center gap-2">
                 <TagRow tags={item.tags} />
-                <button className="btn h-7 px-2 text-xs" onClick={() => openOverlay({ kind: 'picker', mode: 'add', ids: [item.id] })}>
+                <Button variant="outline" className="h-7 px-2 text-xs" onClick={() => openOverlay({ kind: 'picker', mode: 'add', ids: [item.id] })}>
                   {item.tags.length ? 'Edit tags' : 'Add a tag'}
-                </button>
+                </Button>
               </div>
             </section>
 
@@ -253,9 +256,9 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
                           {m.extract_status !== 'none' && ` · ${m.extract_kind === 'description' ? 'summary' : (m.extract_kind ?? 'text')} ${m.extract_status}`}
                         </span>
                         {!m.extract_text && m.extract_status !== 'queued' && (
-                          <button className="btn h-7 px-2 text-xs" disabled={!caps.mediaText} title={caps.mediaText ? hint('Get the text of this item’s media', 'item.mediaText') : why('Media text')} onClick={() => openOverlay({ kind: 'mediaText', ids: [item.id] })}>
+                          <Button variant="outline" className="h-7 px-2 text-xs" disabled={!caps.mediaText} title={caps.mediaText ? hint('Get the text of this item’s media', 'item.mediaText') : why('Media text')} onClick={() => openOverlay({ kind: 'mediaText', ids: [item.id] })}>
                             Get text
-                          </button>
+                          </Button>
                         )}
                       </div>
                       {m.extract_status === 'queued' &&

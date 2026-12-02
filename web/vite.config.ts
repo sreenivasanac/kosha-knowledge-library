@@ -6,6 +6,8 @@ const BACKEND = 'http://127.0.0.1:8000';
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // `@/` is the src folder: the path the shadcn components import each other by.
+  resolve: { alias: { '@': '/src' } },
   server: {
     port: 5173,
     strictPort: true,

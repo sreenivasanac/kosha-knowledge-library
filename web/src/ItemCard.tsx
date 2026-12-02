@@ -11,7 +11,7 @@ import { goQuery, setSearch } from './nav';
 import { quoteValue } from './query';
 import { getState, openOverlay, setState, useStore } from './store';
 import { languageName, shownText } from './text';
-import { useHint } from './ui';
+import { Hint, useHint } from './ui';
 
 const SOURCE_GLYPH: Record<string, string> = { x: '𝕏', linkedin: 'in', youtube: 'YT', chrome: 'Ch', instagram: 'IG', gmail: 'M', web: 'W' };
 const SOURCE_NAME: Record<string, string> = { x: 'X', linkedin: 'LinkedIn', youtube: 'YouTube', web: 'the web' };
@@ -19,7 +19,7 @@ export const sourceName = (source: string) => SOURCE_NAME[source] ?? source;
 
 export function SourceIcon({ source }: { source: string }) {
   return (
-    <span title={`From ${sourceName(source)}`} aria-label={`From ${sourceName(source)}`} className={`inline-grid h-4 min-w-4 place-items-center rounded-sm px-0.5 text-[10px] font-semibold leading-none ${source === 'linkedin' ? 'bg-accent text-surface' : 'bg-sunken text-ink-2'}`}>
+    <span title={`From ${sourceName(source)}`} aria-label={`From ${sourceName(source)}`} className={`inline-grid h-4 min-w-4 place-items-center rounded-sm px-0.5 text-[10px] font-semibold leading-none ${source === 'linkedin' ? 'bg-primary text-surface' : 'bg-sunken text-ink-2'}`}>
       {SOURCE_GLYPH[source] ?? source.slice(0, 2)}
     </span>
   );
@@ -30,7 +30,7 @@ export function Avatar({ author, size = 40 }: { author: Author; size?: number })
   const style = { width: size, height: size };
   if (!author.avatar || broken)
     return (
-      <span style={style} aria-hidden className="grid shrink-0 place-items-center rounded-full bg-accent-soft text-sm font-semibold text-accent">
+      <span style={style} aria-hidden className="grid shrink-0 place-items-center rounded-full bg-accent text-sm font-semibold text-primary">
         {(author.name ?? author.handle ?? '?').slice(0, 1).toUpperCase()}
       </span>
     );
@@ -46,7 +46,7 @@ export function RichText({ item, text = item.body ?? '' }: { item: Item; text?: 
   const parts = text.split(TEXT_PARTS).map((part, i) => {
     if (part.startsWith('@')) {
       return (
-        <button key={i} className="text-accent hover:underline" title={`Show items from ${part}`} onClick={() => goQuery(`from:${part.slice(1)}`)}>
+        <button key={i} className="text-primary hover:underline" title={`Show items from ${part}`} onClick={() => goQuery(`from:${part.slice(1)}`)}>
           {part}
         </button>
       );
@@ -63,7 +63,7 @@ export function RichText({ item, text = item.body ?? '' }: { item: Item; text?: 
     }
     return (
       <span key={i}>
-        <a href={url} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline" title={url}>
+        <a href={url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline" title={url}>
           {displayUrl(url)}
         </a>
         {trailing}
@@ -99,7 +99,7 @@ function Body({ item, clamp, className = '' }: { item: Item; clamp: number | nul
         <RichText item={item} text={body} />
       </div>
       {long && (
-        <button className="mt-0.5 text-sm font-medium text-accent hover:underline" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button className="mt-0.5 text-sm font-medium text-primary hover:underline" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? 'less' : 'more'}
         </button>
       )}
@@ -107,7 +107,7 @@ function Body({ item, clamp, className = '' }: { item: Item; clamp: number | nul
         <p className="mt-0.5 text-xs text-ink-3">
           {shown.translated ? `Translated from ${languageName(item.lang)}${item.translation_source === 'x' ? ' by X' : ''}` : `Original (${languageName(item.lang)})`}
           {' · '}
-          <button className="text-accent hover:underline" onClick={() => setFlipped(!flipped)}>
+          <button className="text-primary hover:underline" onClick={() => setFlipped(!flipped)}>
             {shown.translated ? 'Show original' : 'Show translation'}
           </button>
         </p>
@@ -205,7 +205,7 @@ export function MediaBlock({ media, place = 'list', origin }: { media: Media[]; 
         posterOnly(m) && m.preview_url ? (
           <Poster key={m.id} m={m} maxHeight={maxHeight} origin={origin} />
         ) : (
-          <a key={m.id} href={m.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-sm text-accent">
+          <a key={m.id} href={m.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-sm text-primary">
             <FileText size={16} aria-hidden /> Open {m.type}
           </a>
         ),
@@ -257,7 +257,7 @@ export function Quote({ item }: { item: Item }) {
       <div className="rounded-lg border border-dashed border-line px-3 py-2 text-sm text-ink-2">
         {item.quote.target_state === 'unavailable' ? 'Quoted post unavailable (deleted or private).' : 'The quoted post has not been captured yet. '}
         {item.quote.target_state !== 'unavailable' && (
-          <a className="text-accent hover:underline" href={sourceUrl(item, item.quote.source_id)} target="_blank" rel="noopener noreferrer">
+          <a className="text-primary hover:underline" href={sourceUrl(item, item.quote.source_id)} target="_blank" rel="noopener noreferrer">
             Open it at the source
           </a>
         )}
@@ -367,7 +367,7 @@ export function PostedDate({ item }: { item: Item }) {
 function Marks({ item }: { item: Item }) {
   return (
     <>
-      {!item.read && <span title="Unread" aria-label="Unread" className="h-2 w-2 shrink-0 rounded-full bg-accent" />}
+      {!item.read && <span title="Unread" aria-label="Unread" className="h-2 w-2 shrink-0 rounded-full bg-primary" />}
       {item.starred && <Star size={14} aria-label="Starred" className="shrink-0 fill-mark text-mark" />}
       {item.note && (
         <span title={item.note} className="shrink-0 text-ink-3">
@@ -394,12 +394,12 @@ function Context({ item }: { item: Item }) {
   return (
     <div className="flex flex-wrap gap-x-3 text-sm text-ink-3">
       {item.reply_to && (
-        <button className="hover:text-accent hover:underline" onClick={() => setSearch({ item: item.id })}>
+        <button className="hover:text-primary hover:underline" onClick={() => setSearch({ item: item.id })}>
           Replying to {item.reply_to.author_handle ? `@${item.reply_to.author_handle}` : 'a post'}
         </button>
       )}
       {inThread && (
-        <button className="inline-flex items-center gap-1 font-medium text-accent hover:underline" onClick={() => (focusItem(item.id, false), setSearch({ item: item.id }))}>
+        <button className="inline-flex items-center gap-1 font-medium text-primary hover:underline" onClick={() => (focusItem(item.id, false), setSearch({ item: item.id }))}>
           <BookOpen size={13} aria-hidden /> Read thread
         </button>
       )}
@@ -423,14 +423,13 @@ function SelectBox({ item, selected, show }: { item: Item; selected: boolean; sh
       onChange={() => toggleSelected(item.id)}
       title={hint('Select', 'select.toggle')}
       aria-label={`Select the item by ${item.author.name ?? item.author.handle ?? 'unknown'}`}
-      className={`h-4 w-4 shrink-0 accent-(--accent) ${show ? '' : 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-60'}`}
+      className={`h-4 w-4 shrink-0 accent-(--primary) ${show ? '' : 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-60'}`}
     />
   );
 }
 
 function CardActions({ item }: { item: Item }) {
   const demo = useIsDemo();
-  const hint = useHint();
   const act = (id: string) => (e: MouseEvent) => {
     e.stopPropagation();
     focusItem(item.id, false);
@@ -439,24 +438,24 @@ function CardActions({ item }: { item: Item }) {
   const cls = 'grid h-7 w-7 place-items-center rounded text-ink-3 hover:bg-sunken hover:text-ink';
   return (
     <span className="flex shrink-0 items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 group-data-[focused=true]:opacity-100 [@media(hover:none)]:opacity-100">
-      <button className={cls} title={hint(item.starred ? 'Unstar' : 'Star', 'item.star')} aria-label="Star" aria-pressed={item.starred} onClick={act('item.star')}>
+      <Hint label={item.starred ? 'Unstar' : 'Star'} action="item.star"><button className={cls} aria-label="Star" aria-pressed={item.starred} onClick={act('item.star')}>
         <Star size={15} className={item.starred ? 'fill-mark text-mark' : ''} />
-      </button>
-      <button className={cls} title={hint('Add a tag', 'item.tag')} aria-label="Add a tag" onClick={act('item.tag')}>
+      </button></Hint>
+      <Hint label={'Add a tag'} action="item.tag"><button className={cls} aria-label="Add a tag" onClick={act('item.tag')}>
         <Tag size={15} />
-      </button>
-      <button className={cls} title={hint(item.archived ? 'Restore from Archive' : 'Move to Archive', 'item.archive')} aria-label={item.archived ? 'Restore' : 'Archive'} onClick={act('item.archive')}>
+      </button></Hint>
+      <Hint label={item.archived ? 'Restore from Archive' : 'Move to Archive'} action="item.archive"><button className={cls} aria-label={item.archived ? 'Restore' : 'Archive'} onClick={act('item.archive')}>
         {item.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />}
-      </button>
+      </button></Hint>
       {item.archived && (
         <button className={`${cls} hover:text-danger`} disabled={demo} title={demo ? DEMO_UNAVAILABLE : 'Delete permanently'} aria-label="Delete permanently" onClick={(e) => (e.stopPropagation(), deleteForever([item.id]))}>
           <Trash2 size={15} />
         </button>
       )}
       {item.url && (
-        <a className={cls} href={item.url} target="_blank" rel="noopener noreferrer" title={hint(`Open on ${sourceName(item.source)}`, 'item.openOriginal')} aria-label={`Open on ${sourceName(item.source)}`}>
+        <Hint label={`Open on ${sourceName(item.source)}`} action="item.openOriginal"><a className={cls} href={item.url} target="_blank" rel="noopener noreferrer" aria-label={`Open on ${sourceName(item.source)}`}>
           <ExternalLink size={15} />
-        </a>
+        </a></Hint>
       )}
     </span>
   );
@@ -475,7 +474,7 @@ export function ItemCard({ item, view }: { item: Item; view: View }) {
   const focused = useStore((s) => s.focusId === item.id);
   const selected = useStore((s) => s.selection.has(item.id));
   const selecting = useStore((s) => s.selection.size > 0);
-  const shell = `group relative bg-surface ${focused ? 'focused' : ''} ${selected ? 'bg-accent-soft/50!' : ''}`;
+  const shell = `group relative bg-surface ${focused ? 'focused' : ''} ${selected ? 'bg-accent/50!' : ''}`;
   const root = { 'data-focus-id': item.id, 'data-focused': focused, onClick: openFromClick(item), 'aria-current': focused || undefined } as const;
   const preview = previewOf(item);
   // The compact row and the grid card show the default version only; the list card and the reader can switch.
@@ -536,7 +535,7 @@ export function ItemCard({ item, view }: { item: Item; view: View }) {
           </p>
         )}
         {item.quote && !item.quoted && <p className="text-sm text-ink-3">Quoted post unavailable</p>}
-        {preview && !item.media.length && <span className="truncate text-sm text-accent">{preview.title ?? preview.domain}</span>}
+        {preview && !item.media.length && <span className="truncate text-sm text-primary">{preview.title ?? preview.domain}</span>}
         <div className="mt-auto space-y-2 pt-1">
           <TagRow tags={item.tags} />
           <div className="flex items-center justify-between gap-2">

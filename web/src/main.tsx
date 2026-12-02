@@ -3,6 +3,8 @@ import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { createRootRoute, createRoute, createRouter, Link, Outlet, redirect, RouterProvider, useLocation, useNavigate } from '@tanstack/react-router';
 import { StrictMode, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { TOOLTIP_DELAY_MS } from './constants';
 import { capabilitiesQuery, hasSessionHint, meQuery, publicConfigQuery, queryClient, setMe } from './api';
 import { AskPage } from './AskPage';
 import { Login, Reset, Setup, Signup } from './AuthPages';
@@ -69,7 +71,7 @@ const rootRoute = createRootRoute({
     <main className="grid min-h-dvh place-items-center text-center">
       <div>
         <p className="font-semibold">This page does not exist.</p>
-        <Link to="/" className="text-accent hover:underline">
+        <Link to="/" className="text-primary hover:underline">
           Go to the library
         </Link>
       </div>
@@ -83,6 +85,8 @@ const publicRoutes = [
   createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup, beforeLoad: publicPage('setup') }),
   createRoute({ getParentRoute: () => rootRoute, path: '/signup', component: Signup, validateSearch: (s: Record<string, unknown>) => ({ invite: text(s.invite) }), beforeLoad: publicPage('signup') }),
   createRoute({ getParentRoute: () => rootRoute, path: '/reset', component: Reset, validateSearch: (s: Record<string, unknown>) => ({ reset: text(s.reset), token: text(s.token) }) }),
+  // The landing page at an address of its own, for a signed-in user or a server that starts at the sign-in page.
+  createRoute({ getParentRoute: () => rootRoute, path: '/welcome', component: Landing }),
   // Full screen, outside the shell; also opened from Settings to go through the guide again.
   createRoute({
     getParentRoute: () => rootRoute,
@@ -133,7 +137,10 @@ declare module '@tanstack/react-router' {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      {/* One provider for every tooltip: a short wait before the first, none when moving on to the next. */}
+      <TooltipProvider delay={TOOLTIP_DELAY_MS}>
+        <RouterProvider router={router} />
+      </TooltipProvider>
     </QueryClientProvider>
   </StrictMode>,
 );
