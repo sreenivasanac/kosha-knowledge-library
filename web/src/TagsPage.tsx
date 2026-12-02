@@ -1,4 +1,9 @@
 /** Tag management (tree, rename, describe, move, merge, colour, delete) and the Proposed tags review. */
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Textarea } from '@/components/ui/textarea';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Check, ChevronLeft, ChevronRight, Menu, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -15,9 +20,9 @@ import { ErrorNote, Keys, useBindings } from './ui';
 export function PageHeader({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <header className="mb-4 flex items-center gap-2">
-      <button className="btn btn-ghost h-9 px-2 lg:hidden" aria-label="Open the sidebar" onClick={() => setState({ mobileNav: true })}>
+      <Button variant="ghost" className="h-9 px-2 lg:hidden" aria-label="Open the sidebar" onClick={() => setState({ mobileNav: true })}>
         <Menu size={18} />
-      </button>
+      </Button>
       <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
       <span className="flex-1" />
       {children}
@@ -55,18 +60,18 @@ function TagEditor({ tag, all }: { tag: FlatTag; all: FlatTag[] }) {
       <form className={row} onSubmit={(e) => (e.preventDefault(), name.trim() && name !== tag.node.name && void patch({ name: name.trim() }, 'Renamed'))}>
         <label htmlFor="tag-name">Name</label>
         <div className="flex gap-2">
-          <input id="tag-name" className="field flex-1" value={name} onChange={(e) => setName(e.target.value)} />
-          <button className="btn" disabled={!name.trim() || name === tag.node.name}>
+          <Input id="tag-name" className="flex-1" value={name} onChange={(e) => setName(e.target.value)} />
+          <Button variant="outline" type="submit" disabled={!name.trim() || name === tag.node.name}>
             Rename
-          </button>
+          </Button>
         </div>
       </form>
       <form className={row} onSubmit={(e) => (e.preventDefault(), void patch({ description: description.trim() || null }, 'Description saved'))}>
         <label htmlFor="tag-description">Description</label>
-        <textarea id="tag-description" rows={2} className="field" placeholder="What belongs under this tag. Jev checks items against this definition." value={description} onChange={(e) => setDescription(e.target.value)} />
-        <button className="btn justify-self-start" disabled={description.trim() === (tag.node.description ?? '')}>
+        <Textarea id="tag-description" rows={2} placeholder="What belongs under this tag. Jev checks items against this definition." value={description} onChange={(e) => setDescription(e.target.value)} />
+        <Button variant="outline" type="submit" className="justify-self-start" disabled={description.trim() === (tag.node.description ?? '')}>
           Save description
-        </button>
+        </Button>
       </form>
       <div className={row}>
         <span id="tag-colour">Colour</span>
@@ -78,39 +83,36 @@ function TagEditor({ tag, all }: { tag: FlatTag; all: FlatTag[] }) {
       </div>
       <label className={row}>
         Move under
-        <select
-          className="field"
+        <NativeSelect
           value={tag.node.parent_id ?? ''}
           onChange={(e) => void change(() => api(`/api/tags/${tag.id}/move`, { method: 'POST', body: { parent_id: e.target.value ? Number(e.target.value) : null } }), 'Moved')}
         >
-          <option value="">Top level</option>
+          <NativeSelectOption value="">Top level</NativeSelectOption>
           {outside.map((t) => (
-            <option key={t.id} value={t.id}>
+            <NativeSelectOption key={t.id} value={t.id}>
               {t.path}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
+        </NativeSelect>
       </label>
       <label className={row}>
         Merge into
-        <select
-          className="field"
+        <NativeSelect
           value=""
           onChange={(e) => {
             const into = outside.find((t) => t.id === Number(e.target.value));
             if (into) openOverlay({ kind: 'confirm', title: `Merge #${tag.path} into #${into.path}?`, body: `Every item tagged #${tag.path} (${tag.node.count}) gets #${into.path} instead, and #${tag.path} is removed.`, action: 'Merge', run: () => change(() => api(`/api/tags/${tag.id}/merge`, { method: 'POST', body: { into_id: into.id } }), 'Merged') });
           }}
         >
-          <option value="">Choose a tag…</option>
+          <NativeSelectOption value="">Choose a tag…</NativeSelectOption>
           {outside.map((t) => (
-            <option key={t.id} value={t.id}>
+            <NativeSelectOption key={t.id} value={t.id}>
               {t.path}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
+        </NativeSelect>
       </label>
-      <button
-        className="btn btn-danger"
+      <Button variant="destructive"
         onClick={() =>
           openOverlay({
             kind: 'confirm',
@@ -123,7 +125,7 @@ function TagEditor({ tag, all }: { tag: FlatTag; all: FlatTag[] }) {
         }
       >
         Delete tag
-      </button>
+      </Button>
     </section>
   );
 }
@@ -151,26 +153,26 @@ export function TagsPage() {
       >
         <label className="grid gap-1 text-sm font-medium">
           New tag
-          <input className="field w-56" placeholder="Name" value={newName} onChange={(e) => setNewName(e.target.value)} />
+          <Input className="w-56" placeholder="Name" value={newName} onChange={(e) => setNewName(e.target.value)} />
         </label>
         <label className="grid gap-1 text-sm font-medium">
           Under
-          <select className="field max-w-56" value={newParent} onChange={(e) => setNewParent(e.target.value)}>
-            <option value="">Top level</option>
+          <NativeSelect className="max-w-56" value={newParent} onChange={(e) => setNewParent(e.target.value)}>
+            <NativeSelectOption value="">Top level</NativeSelectOption>
             {all.map((t) => (
-              <option key={t.id} value={t.id}>
+              <NativeSelectOption key={t.id} value={t.id}>
                 {t.path}
-              </option>
+              </NativeSelectOption>
             ))}
-          </select>
+          </NativeSelect>
         </label>
-        <button className="btn btn-primary" disabled={!newName.trim()}>
+        <Button type="submit" disabled={!newName.trim()}>
           Create tag
-        </button>
+        </Button>
       </form>
 
       {query.isPending ? (
-        <div className="skeleton h-64 max-w-md" aria-busy="true" />
+        <Skeleton className="h-64 max-w-md" aria-busy="true" />
       ) : query.error ? (
         <ErrorNote error={query.error} retry={() => void query.refetch()} />
       ) : all.length === 0 ? (
@@ -178,7 +180,7 @@ export function TagsPage() {
       ) : (
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,26rem)_minmax(0,30rem)]">
           <div className="rounded-lg border border-line bg-surface">
-            <input aria-label="Filter tags" placeholder="Filter tags" className="field m-2 w-[calc(100%-1rem)]" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <Input aria-label="Filter tags" placeholder="Filter tags" className="m-2 w-[calc(100%-1rem)]" value={filter} onChange={(e) => setFilter(e.target.value)} />
             <ul aria-label="Tag tree" className="max-h-[70vh] overflow-y-auto pb-2">
               {shown.map((t) => (
                 <li key={t.id}>
@@ -229,15 +231,15 @@ function Samples({ tag, doubtful, page, setPage }: { tag: FlatTag; doubtful: boo
         </span>
         {data && data.pages > 1 && (
           <>
-            <button className="btn h-7 px-1.5" aria-label="Previous samples" disabled={page <= 1} onClick={() => setPage(page - 1)}>
+            <Button variant="outline" className="h-7 px-1.5" aria-label="Previous samples" disabled={page <= 1} onClick={() => setPage(page - 1)}>
               <ChevronLeft size={14} />
-            </button>
+            </Button>
             <span className="tabular-nums">
               {page} / {data.pages}
             </span>
-            <button className="btn h-7 px-1.5" aria-label="More samples" disabled={page >= data.pages} onClick={() => setPage(page + 1)}>
+            <Button variant="outline" className="h-7 px-1.5" aria-label="More samples" disabled={page >= data.pages} onClick={() => setPage(page + 1)}>
               <ChevronRight size={14} />
-            </button>
+            </Button>
           </>
         )}
       </div>
@@ -246,7 +248,7 @@ function Samples({ tag, doubtful, page, setPage }: { tag: FlatTag; doubtful: boo
           <ErrorNote error={samples.error} retry={() => void samples.refetch()} />
         </div>
       ) : !data ? (
-        <div className="skeleton m-3 h-40" aria-busy="true" />
+        <Skeleton className="m-3 h-40" aria-busy="true" />
       ) : data.items.length === 0 ? (
         <p className="px-4 py-6 text-sm text-ink-2">{doubtful ? 'No doubtful items: every item here was attached with high confidence, or by hand.' : 'No items carry this tag yet.'}</p>
       ) : (
@@ -362,7 +364,7 @@ export function ProposedPage() {
         Tags an organising run suggested, with the items it put under each. <Keys keys={bindings['move.next']} /> <Keys keys={bindings['move.prev']} /> move, <Keys keys={bindings['proposed.approve']} /> approves, <Keys keys={bindings['proposed.reject']} /> rejects, <Keys keys={bindings['proposed.approveTree']} /> / <Keys keys={bindings['proposed.rejectTree']} /> decide a tag with everything under it, <Keys keys={bindings['proposed.doubtful']} /> shows only doubtful items, <Keys keys={bindings['page.prev']} /> <Keys keys={bindings['page.next']} /> page the samples.
       </p>
       {query.isPending ? (
-        <div className="skeleton h-48 max-w-2xl" aria-busy="true" />
+        <Skeleton className="h-48 max-w-2xl" aria-busy="true" />
       ) : query.error ? (
         <ErrorNote error={query.error} retry={() => void query.refetch()} />
       ) : rows.length === 0 ? (
@@ -406,28 +408,28 @@ export function ProposedPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   {focused.node.status === 'proposed' && (
                     <>
-                      <button className="btn" onClick={() => decide('approve', focused)}>
+                      <Button variant="outline" onClick={() => decide('approve', focused)}>
                         <Check size={15} className="text-ok" /> Approve <Keys keys={bindings['proposed.approve']} />
-                      </button>
-                      <button className="btn" onClick={() => decide('reject', focused)}>
+                      </Button>
+                      <Button variant="outline" onClick={() => decide('reject', focused)}>
                         <X size={15} className="text-danger" /> Reject <Keys keys={bindings['proposed.reject']} />
-                      </button>
+                      </Button>
                     </>
                   )}
                   {under > 1 && (
                     <>
-                      <button className="btn" onClick={() => decideTree('approve', focused)}>
+                      <Button variant="outline" onClick={() => decideTree('approve', focused)}>
                         Approve all {under} under it <Keys keys={bindings['proposed.approveTree']} />
-                      </button>
-                      <button className="btn" onClick={() => decideTree('reject', focused)}>
+                      </Button>
+                      <Button variant="outline" onClick={() => decideTree('reject', focused)}>
                         Reject all <Keys keys={bindings['proposed.rejectTree']} />
-                      </button>
+                      </Button>
                     </>
                   )}
                   <span className="flex-1" />
-                  <button className="btn" aria-pressed={doubtful} onClick={() => setDoubtful(!doubtful)} title={`Only items an agent attached with confidence below ${DOUBTFUL_BELOW}`}>
+                  <Button variant="outline" aria-pressed={doubtful} onClick={() => setDoubtful(!doubtful)} title={`Only items an agent attached with confidence below ${DOUBTFUL_BELOW}`}>
                     <span className={doubtful ? 'text-primary' : ''}>Doubtful only</span> <Keys keys={bindings['proposed.doubtful']} />
-                  </button>
+                  </Button>
                   <button className="text-sm text-primary hover:underline" onClick={() => goQuery(`#${quoteValue(focused.path)}`)}>
                     Open in the library
                   </button>

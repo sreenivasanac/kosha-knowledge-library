@@ -1,4 +1,8 @@
 /** The search bar: runs as you type, suggests qualifiers with counts, and shows the active ones as chips. */
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Input } from '@/components/ui/input';
+import { Kbd } from '@/components/ui/kbd';
+import { cn } from '@/lib/utils';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Bookmark, Clock, Search, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -130,7 +134,7 @@ export function SearchBar({ q, mode, error, leftover }: { q: string; mode: Mode;
       <div className="flex items-center gap-2">
         <div className="relative min-w-0 flex-1">
           <Search size={16} aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3" />
-          <input
+          <Input
             id="search-input"
             ref={input}
             role="combobox"
@@ -176,7 +180,7 @@ export function SearchBar({ q, mode, error, leftover }: { q: string; mode: Mode;
                 }
               }
             }}
-            className={`field h-9 w-full pl-8 pr-8 text-[0.933rem] ${syntaxError ? 'border-danger' : ''}`}
+            className={cn('h-9 w-full pl-8 pr-8 text-[0.933rem]', syntaxError && 'border-danger')}
           />
           {text && (
             <button aria-label="Clear the search" className="absolute right-1.5 top-1/2 grid h-6 w-6 -translate-y-1/2 place-items-center rounded text-ink-3 hover:bg-sunken" onClick={replaceAll('')}>
@@ -201,19 +205,19 @@ export function SearchBar({ q, mode, error, leftover }: { q: string; mode: Mode;
                 </li>
               ))}
               <li aria-hidden className="border-t border-line px-3 pt-1.5 text-xs text-ink-3">
-                <kbd className="kbd">Tab</kbd> or <kbd className="kbd">Enter</kbd> to accept, <kbd className="kbd">↑</kbd> <kbd className="kbd">↓</kbd> to move
+                <Kbd>Tab</Kbd> or <Kbd>Enter</Kbd> to accept, <Kbd>↑</Kbd> <Kbd>↓</Kbd> to move
               </li>
             </ul>
           )}
         </div>
         {/* A phone has no room for three buttons beside the input; the same choice as a native menu. */}
-        <select aria-label="Search mode" className="field h-9 shrink-0 px-1.5 text-xs capitalize md:hidden" value={mode} onChange={(e) => setSearch({ mode: e.target.value as Mode, page: undefined })}>
+        <NativeSelect aria-label="Search mode" className="shrink-0 md:hidden [&>select]:h-9 [&>select]:pr-7 [&>select]:pl-1.5 [&>select]:text-xs [&>select]:capitalize" value={mode} onChange={(e) => setSearch({ mode: e.target.value as Mode, page: undefined })}>
           {MODES.map((m) => (
-            <option key={m} value={m}>
+            <NativeSelectOption key={m} value={m}>
               {m}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
+        </NativeSelect>
         <div role="radiogroup" aria-label="Search mode" className="flex shrink-0 rounded-md border border-line bg-surface p-0.5 max-md:hidden">
           {MODES.map((m) => (
             <button key={m} role="radio" aria-checked={mode === m} onClick={() => setSearch({ mode: m, page: undefined })} className={`rounded px-2 py-1 text-xs font-medium capitalize ${mode === m ? 'bg-accent text-primary' : 'text-ink-2 hover:text-ink'}`}>

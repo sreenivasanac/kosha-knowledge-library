@@ -6,6 +6,7 @@
  * removes it. (While there is text in the box, digits are just text, so tag
  * names may contain them.)
  */
+import { Kbd } from '@/components/ui/kbd';
 import { useQuery } from '@tanstack/react-query';
 import { Plus, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -165,19 +166,19 @@ export function TagPicker({ mode, ids }: { mode: 'add' | 'remove'; ids: number[]
       </Command>
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-3 py-2 text-xs text-ink-3">
         <span>
-          <kbd className="kbd">Enter</kbd> {mode === 'add' ? 'add' : 'remove'}
+          <Kbd>Enter</Kbd> {mode === 'add' ? 'add' : 'remove'}
         </span>
         <span>
-          <kbd className="kbd">1</kbd> primary
+          <Kbd>1</Kbd> primary
         </span>
         <span>
-          <kbd className="kbd">2</kbd> secondary
+          <Kbd>2</Kbd> secondary
         </span>
         <span>
-          <kbd className="kbd">⌫</kbd> remove (box empty)
+          <Kbd>⌫</Kbd> remove (box empty)
         </span>
         <span>
-          <kbd className="kbd">Esc</kbd> done
+          <Kbd>Esc</Kbd> done
         </span>
       </p>
     </Modal>

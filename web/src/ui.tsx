@@ -1,4 +1,7 @@
 /** Small shared pieces: key hints, the modal shell, inline notices. */
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Kbd } from '@/components/ui/kbd';
 import { useQuery } from '@tanstack/react-query';
 import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertDialog, AlertDialogContent, AlertDialogTitle } from '@/components/ui/alert-dialog';
@@ -38,9 +41,9 @@ export function Keys({ keys }: { keys: string }) {
               or
             </span>
           ) : (
-            <kbd key={i} className="kbd">
+            <Kbd key={i}>
               {part}
-            </kbd>
+            </Kbd>
           ),
         )}
     </span>
@@ -97,9 +100,9 @@ export function ErrorNote({ error, retry, what }: { error: unknown; retry?: () =
     <div role="alert" className="flex items-center gap-3 rounded-md border border-danger/40 px-3 py-2 text-sm text-danger">
       <span>{error instanceof Error ? error.message : String(error)}</span>
       {retry && (
-        <button className="btn" onClick={retry}>
+        <Button variant="outline" onClick={retry}>
           Try again
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -144,7 +147,7 @@ export function NewPasswordField({ label = 'Password', name = 'password', value,
   return (
     <label className="grid gap-1 text-sm font-medium">
       {label}
-      <input name={name} type="password" autoComplete="new-password" required minLength={PASSWORD_MIN_LENGTH} className="field h-10" value={value} onChange={(e) => onChange(e.target.value)} aria-describedby={`${name}-hint`} />
+      <Input name={name} type="password" autoComplete="new-password" required minLength={PASSWORD_MIN_LENGTH} className="h-10" value={value} onChange={(e) => onChange(e.target.value)} aria-describedby={`${name}-hint`} />
       <span id={`${name}-hint`} className="flex items-center gap-2 text-xs font-normal text-ink-2">
         {/* The text says it; the three bars only show how far along the password is. */}
         <span aria-hidden className="flex gap-0.5">
@@ -192,9 +195,9 @@ export function CopyRow({ value, what }: { value: string; what: string }) {
       <code data-secret className="min-w-0 flex-1 break-all">
         {value}
       </code>
-      <button type="button" className="btn shrink-0" onClick={() => void copyText(value, what)}>
+      <Button variant="outline" type="button" className="shrink-0" onClick={() => void copyText(value, what)}>
         Copy
-      </button>
+      </Button>
     </div>
   );
 }

@@ -3,6 +3,8 @@
  * for a new account and again from Settings. Every choice is saved as it is
  * made, so "Continue" only records that the step was seen.
  */
+import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { Check } from 'lucide-react';
@@ -62,9 +64,9 @@ function NewToken() {
   ) : (
     <>
       {/* Made on request, not on arrival: every visit to this step would otherwise leave an unused token behind. */}
-      <button className="btn" disabled={create.busy} onClick={async () => setToken((await create.run(() => api<{ token?: string }>('/api/tokens', { method: 'POST', body: { name: 'Browser extension' } })))?.token ?? null)}>
+      <Button variant="outline" disabled={create.busy} onClick={async () => setToken((await create.run(() => api<{ token?: string }>('/api/tokens', { method: 'POST', body: { name: 'Browser extension' } })))?.token ?? null)}>
         Create a token for the extension
-      </button>
+      </Button>
       {create.error != null && <ErrorNote error={create.error} what="Creating an API token" />}
     </>
   );
@@ -161,7 +163,7 @@ function MediaStep({ admin }: { admin: boolean }) {
             <Toggle label="Store videos" help="Keeps video and audio files too. They take far more space; previews are always stored." checked={!!s.store_videos} onChange={(v) => void patch({ store_videos: v })} />
           </>
         ) : (
-          <div className="skeleton h-16" aria-busy="true" />
+          <Skeleton className="h-16" aria-busy="true" />
         )}
       </Part>
       <Part title="Text from media">
@@ -272,7 +274,7 @@ export function Onboarding() {
   if (!status || !step)
     return (
       <main className="grid min-h-dvh place-items-center">
-        <div className="skeleton h-40 w-80" aria-busy="true" />
+        <Skeleton className="h-40 w-80" aria-busy="true" />
       </main>
     );
 
@@ -296,9 +298,9 @@ export function Onboarding() {
       <header className="flex items-center gap-2 py-4">
         <Logo />
         <span className="flex-1 text-lg font-semibold tracking-tight">{APP_NAME} setup</span>
-        <button className="btn btn-ghost px-2" onClick={() => void finish()}>
+        <Button variant="ghost" className="px-2" onClick={() => void finish()}>
           Skip setup
-        </button>
+        </Button>
       </header>
       {/* A real sequence, so the steps are numbered. Any step can be opened directly. */}
       <nav aria-label="Setup steps">
@@ -330,19 +332,19 @@ export function Onboarding() {
       </main>
       <footer className="sticky bottom-0 flex items-center gap-2 border-t border-line bg-bg py-3">
         {back && (
-          <button className="btn" onClick={() => setChosen(back)}>
+          <Button variant="outline" onClick={() => setChosen(back)}>
             Back
-          </button>
+          </Button>
         )}
         <span className="flex-1 text-sm text-ink-3">
           Step {index + 1} of {steps.length}
         </span>
-        <button className="btn btn-ghost" onClick={() => answer('skipped')}>
+        <Button variant="ghost" onClick={() => answer('skipped')}>
           Skip this step
-        </button>
-        <button className="btn btn-primary" onClick={() => answer('done')}>
+        </Button>
+        <Button onClick={() => answer('done')}>
           {index === steps.length - 1 ? 'Finish' : 'Continue'}
-        </button>
+        </Button>
       </footer>
       <Toasts />
     </div>

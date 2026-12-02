@@ -1,4 +1,8 @@
 /** Settings: storage, X API sync and spend, media text, API tokens, the extension, and key remapping. */
+import { Button, buttonVariants } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Kbd } from '@/components/ui/kbd';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { askExtension, getExtensionId } from './ArchiveTools';
@@ -40,7 +44,7 @@ function SyncFacts() {
   const sync = useQuery(syncQuery);
   const row = xApiSync(sync.data);
   if (sync.error) return <ErrorNote error={sync.error} what="Sync status" retry={() => void sync.refetch()} />;
-  if (!sync.data) return <div className="skeleton h-12" aria-busy="true" />;
+  if (!sync.data) return <Skeleton className="h-12" aria-busy="true" />;
   return row ? <Facts data={{ running: row.running, ...row.state }} /> : <p className="text-sm text-ink-3">No API sync has run yet.</p>;
 }
 
@@ -57,7 +61,7 @@ function Spend() {
   const spend = useQuery({ queryKey: ['spend'], queryFn: () => api<SpendReport>('/api/spend') });
   if (spend.error) return <ErrorNote error={spend.error} what="The spending report" retry={() => void spend.refetch()} />;
   const d = spend.data;
-  if (!d) return <div className="skeleton h-24" aria-busy="true" />;
+  if (!d) return <Skeleton className="h-24" aria-busy="true" />;
   return (
     <>
       <p className="text-sm">
@@ -121,7 +125,7 @@ function MediaTextStatusFacts() {
   const status = useQuery({ queryKey: ['media-text-status'], queryFn: () => api<MediaTextStatus>('/api/media-text/status'), refetchInterval: (q) => (q.state.data?.running ? 5_000 : 60_000) });
   if (status.error) return <ErrorNote error={status.error} what="Media text progress" retry={() => void status.refetch()} />;
   const d = status.data;
-  if (!d) return <div className="skeleton h-12" aria-busy="true" />;
+  if (!d) return <Skeleton className="h-12" aria-busy="true" />;
   const errors = Object.entries(d.job?.errors ?? {});
   return (
     <>
@@ -178,9 +182,9 @@ function Tokens() {
                 Created {shortDate(t.created_at ?? null)} · {t.last_used_at ? `last used ${ago(t.last_used_at)}` : 'never used'}
               </span>
             </span>
-            <button className="btn btn-danger h-7 px-2 text-xs" onClick={() => openOverlay({ kind: 'confirm', danger: true, title: `Revoke the token ${t.name}?`, body: 'Anything using it stops working at once.', action: 'Revoke', run: () => api(`/api/tokens/${t.id}`, { method: 'DELETE' }).then(refresh, toastError) })}>
+            <Button variant="destructive" className="h-7 px-2 text-xs" onClick={() => openOverlay({ kind: 'confirm', danger: true, title: `Revoke the token ${t.name}?`, body: 'Anything using it stops working at once.', action: 'Revoke', run: () => api(`/api/tokens/${t.id}`, { method: 'DELETE' }).then(refresh, toastError) })}>
               Revoke
-            </button>
+            </Button>
           </li>
         ))}
       </ul>
@@ -197,22 +201,22 @@ function Tokens() {
           }
         }}
       >
-        <input aria-label="Name for a new token" placeholder="Name, for example: extension" className="field flex-1" value={name} onChange={(e) => setName(e.target.value)} />
-        <button className="btn" disabled={!name.trim()}>
+        <Input aria-label="Name for a new token" placeholder="Name, for example: extension" className="flex-1" value={name} onChange={(e) => setName(e.target.value)} />
+        <Button variant="outline" type="submit" disabled={!name.trim()}>
           Create token
-        </button>
+        </Button>
       </form>
       {created && (
         <div role="status" className="space-y-2 rounded-md bg-sunken px-3 py-2 text-sm">
           <p>Copy the new token now; it is not shown again.</p>
           <div className="flex items-center gap-2">
             <code data-secret className="min-w-0 flex-1 break-all">{created}</code>
-            <button type="button" className="btn shrink-0" onClick={() => navigator.clipboard.writeText(created).then(() => toast('Copied the token'), () => toast('The browser blocked copying', { error: true }))}>
+            <Button variant="outline" type="button" className="shrink-0" onClick={() => navigator.clipboard.writeText(created).then(() => toast('Copied the token'), () => toast('The browser blocked copying', { error: true }))}>
               Copy
-            </button>
-            <button type="button" className="btn btn-ghost shrink-0" onClick={() => setCreated(null)}>
+            </Button>
+            <Button variant="ghost" type="button" className="shrink-0" onClick={() => setCreated(null)}>
               Done
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -238,10 +242,10 @@ export function Extension() {
       {demo && <Unavailable what="Connecting the extension" />}
       <p className="text-sm text-ink-2">The Archive page asks the extension to remove items at their sources. Its id is on the browser’s extensions page.</p>
       <div className="flex gap-2">
-        <input aria-label="Extension id" placeholder="Extension id" spellCheck={false} className="field flex-1" value={id} onChange={(e) => setId(e.target.value)} />
-        <button className="btn" disabled={demo} title={demo ? DEMO_UNAVAILABLE : undefined}>
+        <Input aria-label="Extension id" placeholder="Extension id" spellCheck={false} className="flex-1" value={id} onChange={(e) => setId(e.target.value)} />
+        <Button variant="outline" type="submit" disabled={demo} title={demo ? DEMO_UNAVAILABLE : undefined}>
           Save and test
-        </button>
+        </Button>
       </div>
       {status && (
         <p role="status" className="text-sm text-ink-2">
@@ -336,18 +340,18 @@ function Keybindings() {
                       Reset
                     </button>
                   )}
-                  <button className="btn h-7 px-2 text-xs" disabled={a.id === 'escape'} aria-label={`Change the key for ${a.label}`} onClick={(e) => (e.currentTarget.blur(), setProblem(''), setStrokes([]), setCapturing(a.id))}>
+                  <Button variant="outline" className="h-7 px-2 text-xs" disabled={a.id === 'escape'} aria-label={`Change the key for ${a.label}`} onClick={(e) => (e.currentTarget.blur(), setProblem(''), setStrokes([]), setCapturing(a.id))}>
                     Change
-                  </button>
+                  </Button>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       ))}
-      <button className="btn" disabled={Object.keys(overrides).length === 0} onClick={() => (setProblem(''), void save(defaults), toast('All keys are back to the defaults'))}>
+      <Button variant="outline" disabled={Object.keys(overrides).length === 0} onClick={() => (setProblem(''), void save(defaults), toast('All keys are back to the defaults'))}>
         Reset all keys
-      </button>
+      </Button>
     </>
   );
 }
@@ -358,11 +362,11 @@ export function CapForm({ stored, save, label = 'Monthly cap (USD)' }: { stored:
     <form className="flex items-end gap-2" onSubmit={(e) => (e.preventDefault(), Number(cap) >= 0 && save(Number(cap)))}>
       <label className="grid gap-1 text-sm font-medium">
         {label}
-        <input type="number" min={0} step={0.5} className="field w-32" value={cap} onChange={(e) => setCap(e.target.value)} />
+        <Input type="number" min={0} step={0.5} className="w-32" value={cap} onChange={(e) => setCap(e.target.value)} />
       </label>
-      <button className="btn" disabled={cap === '' || Number(cap) === stored}>
+      <Button variant="outline" type="submit" disabled={cap === '' || Number(cap) === stored}>
         Save cap
-      </button>
+      </Button>
     </form>
   );
 }
@@ -387,7 +391,7 @@ export function SettingsPage() {
     }
   }
   const general = settings.isPending ? (
-    <div className="skeleton h-64 max-w-2xl" aria-busy="true" />
+    <Skeleton className="h-64 max-w-2xl" aria-busy="true" />
   ) : settings.error ? (
     <ErrorNote error={settings.error} retry={() => void settings.refetch()} />
   ) : (
@@ -421,9 +425,9 @@ export function SettingsPage() {
             {/* Keyed by the stored value, so the field shows what the server holds after a save. */}
             <CapForm key={String(s.x_api_monthly_cap_usd)} stored={s.x_api_monthly_cap_usd as number | undefined} save={(usd) => void patch({ x_api_monthly_cap_usd: usd })} />
             <div className="flex items-center gap-3">
-              <button className="btn" disabled={!caps.sync} onClick={() => void startSync()}>
+              <Button variant="outline" disabled={!caps.sync} onClick={() => void startSync()}>
                 Sync now
-              </button>
+              </Button>
               {!caps.sync && <span className="text-sm text-ink-3">Starting a sync is not available on this server yet.</span>}
             </div>
             {caps.sync && <SyncFacts />}
@@ -434,16 +438,16 @@ export function SettingsPage() {
           </Card>
           <Card title="Media text">
             <p className="text-sm text-ink-2">
-              Transcripts for video and audio, and descriptions for images. In the library, press <kbd className="kbd">m</kbd> on an item, or select items and choose Media text: that runs for the selection only. You see the count, the minutes and the cost before anything runs.
+              Transcripts for video and audio, and descriptions for images. In the library, press <Kbd>m</Kbd> on an item, or select items and choose Media text: that runs for the selection only. You see the count, the minutes and the cost before anything runs.
             </p>
             {!caps.mediaText && <Unavailable what="Media text" />}
             {/* Shown when the server has the setting. */}
             {'media_text_auto' in s && <Toggle label="Get media text for new items automatically" help="Runs as items arrive, within the monthly cap. Off: you choose the items and see the cost first." checked={!!s.media_text_auto} onChange={(v) => void patch({ media_text_auto: v })} />}
             {caps.mediaStatus && <MediaTextStatusFacts />}
             {/* The whole library is the expensive case, so it is the quiet button and only opens the estimate. */}
-            <button className="btn btn-ghost px-2 text-sm text-ink-2" disabled={!caps.mediaText} onClick={() => openOverlay({ kind: 'mediaText', ids: 'all' })}>
+            <Button variant="ghost" className="px-2 text-sm text-ink-2" disabled={!caps.mediaText} onClick={() => openOverlay({ kind: 'mediaText', ids: 'all' })}>
               Estimate the whole library instead…
-            </button>
+            </Button>
           </Card>
           <Card title="API tokens">
             <Tokens />
@@ -459,7 +463,7 @@ export function SettingsPage() {
   return (
     <div className="px-3 py-4 sm:px-5">
       <PageHeader title="Settings">
-        <Link to="/onboarding" className="btn">
+        <Link to="/onboarding" className={buttonVariants({ variant: 'outline' })}>
           Setup guide
         </Link>
       </PageHeader>

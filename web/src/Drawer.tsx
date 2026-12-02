@@ -1,4 +1,7 @@
 /** Reader drawer: one item in full (or its thread), with note, tags, media text and metadata. The list stays visible behind it. */
+import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Textarea } from '@/components/ui/textarea';
 import { useQuery } from '@tanstack/react-query';
 import { Archive, ArchiveRestore, ChevronDown, ChevronUp, CircleCheck, ExternalLink, RefreshCw, Star, Tag, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -34,7 +37,7 @@ function NoteEditor({ item }: { item: Item }) {
   );
   const save = () => void saver(text.trim());
   return (
-    <textarea
+    <Textarea
       ref={ref}
       aria-label="Note"
       title={hint('Edit note', 'item.note')}
@@ -44,7 +47,7 @@ function NoteEditor({ item }: { item: Item }) {
       onChange={(e) => setText(e.target.value)}
       onBlur={save}
       onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === 'Enter' && e.currentTarget.blur()}
-      className="field w-full resize-y"
+      className="w-full resize-y"
     />
   );
 }
@@ -171,8 +174,8 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
       <div className="flex-1 space-y-6 overflow-y-auto px-5 py-4">
         {query.isPending ? (
           <div className="space-y-3" aria-busy="true">
-            <div className="skeleton h-10 w-2/3" />
-            <div className="skeleton h-40" />
+            <Skeleton className="h-10 w-2/3" />
+            <Skeleton className="h-40" />
           </div>
         ) : query.error || !item ? (
           <ErrorNote error={query.error ?? 'This item could not be loaded.'} retry={() => void query.refetch()} />
@@ -229,9 +232,9 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
               <Heading>Tags</Heading>
               <div className="flex flex-wrap items-center gap-2">
                 <TagRow tags={item.tags} />
-                <button className="btn h-7 px-2 text-xs" onClick={() => openOverlay({ kind: 'picker', mode: 'add', ids: [item.id] })}>
+                <Button variant="outline" className="h-7 px-2 text-xs" onClick={() => openOverlay({ kind: 'picker', mode: 'add', ids: [item.id] })}>
                   {item.tags.length ? 'Edit tags' : 'Add a tag'}
-                </button>
+                </Button>
               </div>
             </section>
 
@@ -253,9 +256,9 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
                           {m.extract_status !== 'none' && ` · ${m.extract_kind === 'description' ? 'summary' : (m.extract_kind ?? 'text')} ${m.extract_status}`}
                         </span>
                         {!m.extract_text && m.extract_status !== 'queued' && (
-                          <button className="btn h-7 px-2 text-xs" disabled={!caps.mediaText} title={caps.mediaText ? hint('Get the text of this item’s media', 'item.mediaText') : why('Media text')} onClick={() => openOverlay({ kind: 'mediaText', ids: [item.id] })}>
+                          <Button variant="outline" className="h-7 px-2 text-xs" disabled={!caps.mediaText} title={caps.mediaText ? hint('Get the text of this item’s media', 'item.mediaText') : why('Media text')} onClick={() => openOverlay({ kind: 'mediaText', ids: [item.id] })}>
                             Get text
-                          </button>
+                          </Button>
                         )}
                       </div>
                       {m.extract_status === 'queued' &&

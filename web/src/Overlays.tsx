@@ -1,4 +1,7 @@
 /** Everything that opens over the page: one at a time, chosen by the store's `overlay`. Plus the toasts. */
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -22,9 +25,9 @@ function Frame({ title, children, footer }: { title: string; children: ReactNode
     <>
       <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
         <h2 className="font-semibold">{title}</h2>
-        <button type="button" className="btn btn-ghost h-7 w-7 justify-center px-0" aria-label="Close" onClick={closeOverlay}>
+        <Button variant="ghost" type="button" className="h-7 w-7 justify-center px-0" aria-label="Close" onClick={closeOverlay}>
           <X size={15} />
-        </button>
+        </Button>
       </div>
       <div className="max-h-[72vh] space-y-3 overflow-y-auto px-4 py-3">{children}</div>
       {footer && <div className="flex justify-end gap-2 border-t border-line px-4 py-2.5">{footer}</div>}
@@ -69,12 +72,12 @@ function Confirm({ o }: { o: Extract<Overlay, { kind: 'confirm' }> }) {
         title={o.title}
         footer={
           <>
-            <button className="btn" onClick={closeOverlay}>
+            <Button variant="outline" onClick={closeOverlay}>
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               data-autofocus
-              className={`btn ${o.danger ? 'btn-danger' : 'btn-primary'}`}
+              variant={o.danger ? 'destructive' : 'default'}
               disabled={busy}
               onClick={async () => {
                 setBusy(true);
@@ -83,7 +86,7 @@ function Confirm({ o }: { o: Extract<Overlay, { kind: 'confirm' }> }) {
               }}
             >
               {busy ? 'Working…' : o.action}
-            </button>
+            </Button>
           </>
         }
       >
@@ -184,12 +187,12 @@ function Jev({ question: initial = '' }: { question?: string }) {
           title="Jev check on this result"
           footer={
             <>
-              <button type="button" className="btn" onClick={closeOverlay}>
+              <Button variant="outline" type="button" onClick={closeOverlay}>
                 Cancel
-              </button>
-              <button className="btn btn-primary" disabled={busy || !question.trim() || !caps.jev}>
+              </Button>
+              <Button type="submit" disabled={busy || !question.trim() || !caps.jev}>
                 {busy ? 'Working…' : estimate ? `Run for ${usd(estimate.estimate_usd)}` : 'Estimate the cost'}
-              </button>
+              </Button>
             </>
           }
         >
@@ -197,7 +200,7 @@ function Jev({ question: initial = '' }: { question?: string }) {
           <p className="text-sm text-ink-2">Asks a yes/no question of each item in {s.q ? <code className="rounded bg-sunken px-1">{s.q}</code> : 'the whole library'} and keeps the ones that pass.</p>
           <label className="block text-sm font-medium">
             Question
-            <input data-autofocus className="field mt-1 w-full" placeholder={JEV_EXAMPLE_QUESTION} value={question} onChange={(e) => (setQuestion(e.target.value), setEstimate(null))} aria-describedby="jev-hint" />
+            <Input data-autofocus className="mt-1 w-full" placeholder={JEV_EXAMPLE_QUESTION} value={question} onChange={(e) => (setQuestion(e.target.value), setEstimate(null))} aria-describedby="jev-hint" />
           </label>
           <p id="jev-hint" className="text-sm text-ink-3">
             Jev reads literally. Write a full sentence that says what counts, for example “{JEV_EXAMPLE_QUESTION}” A fragment such as “about RAG?” leaves most items undecided.
@@ -268,12 +271,12 @@ function MediaText({ ids }: { ids: number[] | 'all' }) {
         title="Get media text"
         footer={
           <>
-            <button data-autofocus className="btn" onClick={closeOverlay}>
+            <Button variant="outline" data-autofocus onClick={closeOverlay}>
               Cancel
-            </button>
-            <button ref={startButton} className={`btn ${careful ? 'btn-danger' : 'btn-primary'}`} disabled={busy || !e || e.n_media === 0} onClick={start}>
+            </Button>
+            <Button ref={startButton} variant={careful ? 'destructive' : 'default'} disabled={busy || !e || e.n_media === 0} onClick={start}>
               {busy ? 'Starting…' : e ? `Start ${e.n_media.toLocaleString()} file${e.n_media === 1 ? '' : 's'} for about ${usd(e.estimate_usd)}` : 'Start'}
-            </button>
+            </Button>
           </>
         }
       >
@@ -283,7 +286,7 @@ function MediaText({ ids }: { ids: number[] | 'all' }) {
         {!caps.mediaText ? (
           <Unavailable what="Media text" />
         ) : estimate.isFetching ? (
-          <div className="skeleton h-16" aria-busy="true" />
+          <Skeleton className="h-16" aria-busy="true" />
         ) : estimate.error || !e ? (
           <ErrorNote error={estimate.error} retry={() => void estimate.refetch()} what="Media text" />
         ) : (
@@ -333,12 +336,12 @@ function SaveView({ name: initial = '' }: { name?: string }) {
           title="Save this search as a view"
           footer={
             <>
-              <button type="button" className="btn" onClick={closeOverlay}>
+              <Button variant="outline" type="button" onClick={closeOverlay}>
                 Cancel
-              </button>
-              <button className="btn btn-primary" disabled={!name.trim()}>
+              </Button>
+              <Button type="submit" disabled={!name.trim()}>
                 Save view
-              </button>
+              </Button>
             </>
           }
         >
@@ -347,7 +350,7 @@ function SaveView({ name: initial = '' }: { name?: string }) {
           </p>
           <label className="block text-sm font-medium">
             Name
-            <input data-autofocus className="field mt-1 w-full" value={name} onChange={(e) => setName(e.target.value)} />
+            <Input data-autofocus className="mt-1 w-full" value={name} onChange={(e) => setName(e.target.value)} />
           </label>
         </Frame>
       </form>
@@ -378,16 +381,16 @@ function RenameList({ id, name: initial }: { id: number; name: string }) {
           title={`Rename the list ${initial}`}
           footer={
             <>
-              <button type="button" className="btn" onClick={closeOverlay}>
+              <Button variant="outline" type="button" onClick={closeOverlay}>
                 Cancel
-              </button>
-              <button className="btn btn-primary" disabled={!name.trim() || name.trim() === initial}>
+              </Button>
+              <Button type="submit" disabled={!name.trim() || name.trim() === initial}>
                 Rename
-              </button>
+              </Button>
             </>
           }
         >
-          <input data-autofocus aria-label="List name" className="field w-full" value={name} onChange={(e) => setName(e.target.value)} />
+          <Input data-autofocus aria-label="List name" className="w-full" value={name} onChange={(e) => setName(e.target.value)} />
         </Frame>
       </form>
     </Modal>

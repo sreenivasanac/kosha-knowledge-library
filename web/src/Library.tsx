@@ -1,4 +1,8 @@
 /** The main view (also the Archive): search bar, tag chip row, the items in one of three layouts, numbered pages. */
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Link, useSearch } from '@tanstack/react-router';
 import { Archive, ArchiveRestore, BookmarkPlus, Captions, ChevronLeft, ChevronRight, LayoutGrid, List, ListPlus, Menu, Rows3, Sparkles, Star, Tag, Trash2, X } from 'lucide-react';
@@ -55,7 +59,7 @@ function Skeletons({ view }: { view: View }) {
     <div className={LAYOUT[view]} aria-busy="true" aria-label="Loading items">
       {Array.from({ length: view === 'compact' ? 16 : 6 }, (_, i) => (
         <div key={i} className={`${SKELETON[view]} p-3`}>
-          <div className="skeleton h-full w-full" />
+          <Skeleton className="h-full w-full" />
         </div>
       ))}
     </div>
@@ -109,10 +113,10 @@ function BulkBar({ archived }: { archived: boolean }) {
   const total = useStore((s) => s.total);
   const hint = useHint();
   const button = (label: string, action: string, icon: ReactNode) => (
-    <button className="btn btn-ghost h-8 px-2" title={hint(label, action)} onClick={() => runAction(action)}>
+    <Button variant="ghost" className="h-8 px-2" title={hint(label, action)} onClick={() => runAction(action)}>
       {icon}
       <span className="max-lg:sr-only">{label}</span>
-    </button>
+    </Button>
   );
   return (
     // On a phone the bar is fixed at the bottom; on a desktop it takes the toolbar's place, so nothing moves.
@@ -131,25 +135,25 @@ function BulkBar({ archived }: { archived: boolean }) {
       {button('Add to list', 'item.list', <ListPlus size={15} />)}
       {button('Media text', 'item.mediaText', <Captions size={15} />)}
       <span className="flex-1" />
-      <button className="btn btn-ghost h-8 px-2 text-ink-3" aria-label="Clear the selection" onClick={() => setState({ selection: new Set() })}>
+      <Button variant="ghost" className="h-8 px-2 text-ink-3" aria-label="Clear the selection" onClick={() => setState({ selection: new Set() })}>
         <span className="max-sm:hidden">Clear</span>
         <X size={15} className="sm:hidden" />
-      </button>
+      </Button>
       {/* Set apart from the rest: these remove items from the view. */}
       <span className="mx-1 h-5 w-px bg-line" />
       {archived ? (
         <>
-          <button className="btn h-8" onClick={() => setArchived([...getState().selection], false)}>
+          <Button variant="outline" className="h-8" onClick={() => setArchived([...getState().selection], false)}>
             <ArchiveRestore size={15} /> Restore
-          </button>
-          <button className="btn btn-danger h-8 shrink-0" disabled={demo} title={demo ? DEMO_UNAVAILABLE : undefined} onClick={() => deleteForever([...getState().selection])}>
+          </Button>
+          <Button variant="destructive" className="h-8 shrink-0" disabled={demo} title={demo ? DEMO_UNAVAILABLE : undefined} onClick={() => deleteForever([...getState().selection])}>
             <Trash2 size={15} /> Delete
-          </button>
+          </Button>
         </>
       ) : (
-        <button className="btn btn-danger h-8 shrink-0" title={hint('Move to Archive', 'item.archive')} onClick={() => runAction('item.archive')}>
+        <Button variant="destructive" className="h-8 shrink-0" title={hint('Move to Archive', 'item.archive')} onClick={() => runAction('item.archive')}>
           <Archive size={15} /> Archive
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -170,20 +174,20 @@ function Toolbar({ s, total }: { s: ReturnType<typeof withDefaults>; total: numb
         {total == null ? '' : `${total.toLocaleString()} item${total === 1 ? '' : 's'}`}
       </span>
       <FilterChips q={s.q} jevQuestion={s.snap ? (s.jq ?? 'result set') : undefined} />
-      <button className="btn btn-ghost px-2" disabled={!caps.jev} title={caps.jev ? 'Ask a yes/no question of every item in this result' : why('Jev check')} onClick={() => openOverlay({ kind: 'jev' })}>
+      <Button variant="ghost" className="px-2" disabled={!caps.jev} title={caps.jev ? 'Ask a yes/no question of every item in this result' : why('Jev check')} onClick={() => openOverlay({ kind: 'jev' })}>
         <Sparkles size={15} /> <span className="max-md:sr-only">Jev check</span>
-      </button>
-      <button className="btn btn-ghost px-2" disabled={!caps.savedViews} title={caps.savedViews ? 'Save this search as a view' : 'Saved views are not available on this server yet'} onClick={() => openOverlay({ kind: 'saveView' })}>
+      </Button>
+      <Button variant="ghost" className="px-2" disabled={!caps.savedViews} title={caps.savedViews ? 'Save this search as a view' : 'Saved views are not available on this server yet'} onClick={() => openOverlay({ kind: 'saveView' })}>
         <BookmarkPlus size={15} /> <span className="max-md:sr-only">Save view</span>
-      </button>
-      <select aria-label="Sort" className="field min-w-0 max-w-40 shrink" value={s.sort} onChange={(e) => setSearch({ sort: e.target.value, page: undefined })}>
+      </Button>
+      <NativeSelect aria-label="Sort" className="min-w-0 max-w-40 shrink" value={s.sort} onChange={(e) => setSearch({ sort: e.target.value, page: undefined })}>
         {SORTS.map((o) => (
-          <option key={o.value} value={o.value}>
+          <NativeSelectOption key={o.value} value={o.value}>
             {o.label}
-          </option>
+          </NativeSelectOption>
         ))}
-        {!SORTS.some((o) => o.value === s.sort) && <option value={s.sort}>{s.sort}</option>}
-      </select>
+        {!SORTS.some((o) => o.value === s.sort) && <NativeSelectOption value={s.sort}>{s.sort}</NativeSelectOption>}
+      </NativeSelect>
       <div role="radiogroup" aria-label="Layout" className="flex shrink-0 rounded-md border border-line bg-surface p-0.5">
         {views.map(([view, label, icon]) => (
           <button key={view} role="radio" aria-checked={s.view === view} aria-label={label} title={hint(label, `view.${view}`)} onClick={() => setSearch({ view })} className={`grid h-7 w-7 place-items-center rounded ${s.view === view ? 'bg-accent text-primary' : 'text-ink-2 hover:text-ink'}`}>
@@ -208,9 +212,9 @@ function Pagination({ page, pages, size, view }: { page: number; pages: number; 
   return (
     <nav aria-label="Pages" className={`flex flex-wrap items-center gap-x-4 gap-y-2 py-4 text-sm ${view === 'grid' ? '' : view === 'compact' ? 'mx-auto max-w-[1100px]' : COLUMN}`}>
       <div className="flex items-center gap-1">
-        <button className="btn px-2" disabled={page <= 1} onClick={() => go(page - 1)} title={hint('Previous page', 'page.prev')} aria-label="Previous page">
+        <Button variant="outline" className="px-2" disabled={page <= 1} onClick={() => go(page - 1)} title={hint('Previous page', 'page.prev')} aria-label="Previous page">
           <ChevronLeft size={15} />
-        </button>
+        </Button>
         {pageWindow(page, pages).map((p, i) =>
           p == null ? (
             <span key={`gap${i}`} className="px-1 text-ink-3">
@@ -222,9 +226,9 @@ function Pagination({ page, pages, size, view }: { page: number; pages: number; 
             </button>
           ),
         )}
-        <button className="btn px-2" disabled={page >= pages} onClick={() => go(page + 1)} title={hint('Next page', 'page.next')} aria-label="Next page">
+        <Button variant="outline" className="px-2" disabled={page >= pages} onClick={() => go(page + 1)} title={hint('Next page', 'page.next')} aria-label="Next page">
           <ChevronRight size={15} />
-        </button>
+        </Button>
       </div>
       <form
         className="flex items-center gap-2 text-ink-2"
@@ -236,16 +240,16 @@ function Pagination({ page, pages, size, view }: { page: number; pages: number; 
         }}
       >
         <label htmlFor="jump-page">Go to page</label>
-        <input id="jump-page" name="page" type="number" min={1} max={pages} placeholder={String(page)} className="field w-20" />
+        <Input id="jump-page" name="page" type="number" min={1} max={pages} placeholder={String(page)} className="w-20" />
         <span>of {pages.toLocaleString()}</span>
       </form>
       <label className="flex items-center gap-2 text-ink-2">
         Per page
-        <select className="field" value={size} onChange={(e) => setSearch({ size: Number(e.target.value), page: undefined })}>
+        <NativeSelect value={size} onChange={(e) => setSearch({ size: Number(e.target.value), page: undefined })}>
           {PAGE_SIZES.map((n) => (
-            <option key={n}>{n}</option>
+            <NativeSelectOption key={n}>{n}</NativeSelectOption>
           ))}
-        </select>
+        </NativeSelect>
       </label>
     </nav>
   );
@@ -293,9 +297,9 @@ function Empty({ q, archived }: { q: string; archived: boolean }) {
         {archived ? 'Items you mark for deletion wait here until you remove or restore them.' : 'Remove a filter chip, or try fewer words.'}
       </p>
       {q && (
-        <button className="btn mt-4" onClick={() => setSearch({ q: undefined, snap: undefined, jq: undefined, page: undefined })}>
+        <Button variant="outline" className="mt-4" onClick={() => setSearch({ q: undefined, snap: undefined, jq: undefined, page: undefined })}>
           Clear the search
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -363,9 +367,9 @@ export function Library({ archived = false }: { archived?: boolean }) {
     <div className="px-3 pb-24 sm:px-5">
       <header data-sticky-header className="sticky top-(--banner-h,0px) z-20 -mx-3 space-y-1.5 border-b border-line bg-bg px-3 py-2 sm:-mx-5 sm:px-5">
         <div className="flex items-start gap-2">
-          <button className="btn btn-ghost h-9 px-2 lg:hidden" aria-label="Open the sidebar" onClick={() => setState({ mobileNav: true })}>
+          <Button variant="ghost" className="h-9 px-2 lg:hidden" aria-label="Open the sidebar" onClick={() => setState({ mobileNav: true })}>
             <Menu size={18} />
-          </button>
+          </Button>
           <SearchBar q={s.q} mode={s.mode} error={query.error} leftover={fresh ? data.leftover : []} />
         </div>
         <div className={selecting ? 'sm:hidden' : ''}>
