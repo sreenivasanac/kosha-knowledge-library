@@ -19,7 +19,9 @@ export type Entry = { page: 'setup' } | { page: 'landing' } | { page: 'login'; n
 export function resolveEntry(state: EntryState, href: string): Entry {
   if (!state.hasUsers) return { page: 'setup' };
   if (state.signedIn) return state.onboardingDone ? { page: 'app' } : { page: 'onboarding' };
-  const home = href === '/' || href === '';
+  // A link to a section of the landing page (`/#compare`) is still the home page.
+  const path = href.split('#')[0];
+  const home = path === '/' || path === '';
   if (home && state.landing) return { page: 'landing' };
   // A deep link is kept, so signing in lands on the page that was asked for.
   return home ? { page: 'login' } : { page: 'login', next: href };

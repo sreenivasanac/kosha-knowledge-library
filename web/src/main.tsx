@@ -104,7 +104,7 @@ const appRoute = createRoute({
   component: AppOrLanding,
   beforeLoad: async ({ location }) => {
     // A visitor at `/` with no sign of a session gets the landing page without the "who am I" call.
-    const { state } = await entryState(location.href !== '/' || hasSessionHint() ? 'cached' : 'skip');
+    const { state } = await entryState(location.href.split('#')[0] !== '/' || hasSessionHint() ? 'cached' : 'skip');
     const entry = resolveEntry(state, location.href);
     if (entry.page === 'setup') throw redirect({ to: '/setup' });
     if (entry.page === 'login') throw redirect({ to: '/login', search: { next: entry.next } });
