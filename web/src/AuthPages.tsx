@@ -2,7 +2,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router';
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { api, ApiError, publicConfigQuery, queryClient, setMe, LEGACY_CONFIG, type Me, type PublicConfig } from './api';
+import { api, ApiError, publicConfigQuery, queryClient, refreshPublicConfig, setMe, LEGACY_CONFIG, type Me, type PublicConfig } from './api';
 import { APP_NAME, APP_TAGLINE, LINKS } from './constants';
 import { canSignUp, safeNext } from './routing';
 import { ErrorNote, Logo, NewPasswordField, useAction } from './ui';
@@ -137,11 +137,16 @@ function AccountForm({ submit, action, busyLabel, what }: { submit: (body: { nam
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
-    const created = await create.run(() => submit({ name: String(form.get('name')).trim(), email: String(form.get('email')).trim(), password }).then(() => true));
+    // One busy stretch from the click to the answer, so the button cannot send a second account while the follow-up requests run.
+    const created = await create.run(async () => {
+      await submit({ name: String(form.get('name')).trim(), email: String(form.get('email')).trim(), password });
+      // Before any navigation: the guards must see that the server now has an account (see refreshPublicConfig).
+      await refreshPublicConfig();
+      // The server signs the new account in; ask who we are rather than trust the reply's shape.
+      return { me: await api<Me>('/api/auth/me').catch(() => null) };
+    });
     if (!created) return;
-    void queryClient.invalidateQueries({ queryKey: ['public-config'] });
-    // The server signs the new account in; ask who we are rather than trust the reply's shape.
-    const me = await api<Me>('/api/auth/me').catch(() => null);
+    const { me } = created;
     setMe(me);
     // A new account starts with the setup guide.
     void navigate({ to: me ? '/onboarding' : '/login' });
