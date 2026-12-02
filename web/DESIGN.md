@@ -104,7 +104,16 @@ Product words, short sentences, no exclamation marks. A heading says what the ar
 
 Positioning, in this order: organised as if you had done it yourself; four ways to search in one bar; built for an agent to operate. The hero is a working search over a sample library, never a static picture.
 
-The look is being chosen from three candidates (`?look=a|b|c`). When one is picked, its fonts, tokens and rules are recorded in this section and the other two are deleted.
+The look is "Paper", picked on 2 December 2026 over a dark turmeric look and a black-and-white poster look:
+
+- The app's own tokens, unchanged, in light and dark. The page and the app are one product.
+- Headings in Source Serif 4 (weight 560, tracking -0.025em), upright, never italic. Everything else stays IBM Plex Sans; queries and commands in IBM Plex Mono.
+- The turmeric underlines one phrase in the headline and squares off list items. Nothing else is turmeric.
+- Sections alternate `bg` and `surface` with a hairline between them. The three pillars carry a number in mono (`01 Organise`); the other sections do not.
+- Visuals are small pieces of the real interface with invented sample data, and say so. No screenshots of a real library.
+- Two generated pictures, each labelled or plainly decorative: the video still in the media section and the engraved card catalogue in "Your data stays yours". A new picture follows the engraving's style: indigo line on cool paper, one turmeric detail.
+- The comparison table says where the others are ahead, dates its source, and writes "Not listed" for what their pages do not mention.
+- Buttons are 44 px; the main one is "Try the demo", the second "Self-host it".
 
 ## References used
 
