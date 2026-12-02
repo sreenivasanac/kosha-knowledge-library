@@ -137,7 +137,7 @@ function NewUserForm({ done }: { done: () => void }) {
       </div>
       <NewPasswordField label="Their first password" name="user-password" value={password} onChange={setPassword} />
       <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" className="h-4 w-4 accent-(--accent)" checked={role === 'admin'} onChange={(e) => setRole(e.target.checked ? 'admin' : 'user')} />
+        <input type="checkbox" className="h-4 w-4 accent-(--primary)" checked={role === 'admin'} onChange={(e) => setRole(e.target.checked ? 'admin' : 'user')} />
         Admin: can manage accounts, keys and storage
       </label>
       <button className="btn btn-primary" disabled={create.busy}>
@@ -517,14 +517,14 @@ function StorageForm({ stored, withMigrate }: { stored: StorageConfig; withMigra
       <fieldset className="space-y-1.5">
         <legend className="mb-1 text-sm font-medium">Where files go</legend>
         <label className="flex items-start gap-2 text-sm">
-          <input type="radio" name="storage-backend" className="mt-1 accent-(--accent)" checked={backend === 'local'} onChange={() => pick('local')} />
+          <input type="radio" name="storage-backend" className="mt-1 accent-(--primary)" checked={backend === 'local'} onChange={() => pick('local')} />
           <span>
             This server’s disk
             <code className="block break-all text-xs text-ink-3">{stored.local_dir}</code>
           </span>
         </label>
         <label className="flex items-start gap-2 text-sm">
-          <input type="radio" name="storage-backend" className="mt-1 accent-(--accent)" checked={backend === 's3'} onChange={() => pick('s3')} />
+          <input type="radio" name="storage-backend" className="mt-1 accent-(--primary)" checked={backend === 's3'} onChange={() => pick('s3')} />
           <span>
             S3-compatible storage
             <span className="block text-xs text-ink-3">Amazon S3, Cloudflare R2, Backblaze B2, MinIO and others.</span>
@@ -557,7 +557,7 @@ function StorageForm({ stored, withMigrate }: { stored: StorageConfig; withMigra
           </label>
           {text('public_base_url', 'Public address of the bucket (optional)', 'https://media.example.com')}
           <label className="flex items-center gap-2 text-sm sm:col-span-2">
-            <input type="checkbox" className="h-4 w-4 accent-(--accent)" checked={!!s3.path_style} onChange={(e) => setS3({ ...s3, path_style: e.target.checked })} />
+            <input type="checkbox" className="h-4 w-4 accent-(--primary)" checked={!!s3.path_style} onChange={(e) => setS3({ ...s3, path_style: e.target.checked })} />
             Path-style addresses (needed by MinIO and some other providers)
           </label>
         </div>
@@ -633,7 +633,7 @@ function Migrate({ to, prepare }: { to: Backend; prepare: () => Promise<void> })
           <p>
             {m.running ? 'Moving' : m.switched ? 'Moved' : 'Stopped'}: {(m.copied ?? 0).toLocaleString()} of {(m.total ?? 0).toLocaleString()} files{m.failed ? `, ${m.failed.toLocaleString()} failed` : ''}.{m.message ? ` ${m.message}` : ''}
           </p>
-          <progress className="mt-1 h-1.5 w-full accent-(--accent)" value={m.copied ?? 0} max={m.total || 1} />
+          <progress className="mt-1 h-1.5 w-full accent-(--primary)" value={m.copied ?? 0} max={m.total || 1} />
         </div>
       )}
       {start.error != null && <ErrorNote error={start.error} what="Moving stored files" />}

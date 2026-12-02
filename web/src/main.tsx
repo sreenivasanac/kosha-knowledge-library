@@ -69,7 +69,7 @@ const rootRoute = createRootRoute({
     <main className="grid min-h-dvh place-items-center text-center">
       <div>
         <p className="font-semibold">This page does not exist.</p>
-        <Link to="/" className="text-accent hover:underline">
+        <Link to="/" className="text-primary hover:underline">
           Go to the library
         </Link>
       </div>
@@ -83,6 +83,8 @@ const publicRoutes = [
   createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup, beforeLoad: publicPage('setup') }),
   createRoute({ getParentRoute: () => rootRoute, path: '/signup', component: Signup, validateSearch: (s: Record<string, unknown>) => ({ invite: text(s.invite) }), beforeLoad: publicPage('signup') }),
   createRoute({ getParentRoute: () => rootRoute, path: '/reset', component: Reset, validateSearch: (s: Record<string, unknown>) => ({ reset: text(s.reset), token: text(s.token) }) }),
+  // The landing page at an address of its own, for a signed-in user or a server that starts at the sign-in page.
+  createRoute({ getParentRoute: () => rootRoute, path: '/welcome', component: Landing }),
   // Full screen, outside the shell; also opened from Settings to go through the guide again.
   createRoute({
     getParentRoute: () => rootRoute,

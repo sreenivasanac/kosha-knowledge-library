@@ -141,7 +141,7 @@ function Lists({ ids }: { ids: number[] }) {
             <ul role="listbox" aria-label="Lists">
               {rows.length === 0 && <li className="py-2 text-sm text-ink-3">No lists yet. Type a name to make the first one.</li>}
               {rows.map((r, i) => (
-                <li key={r.id ?? 'new'} role="option" aria-selected={i === at} onMouseMove={() => i !== at && setActive(i)} onClick={() => void add(r)} className={`flex cursor-pointer items-center justify-between rounded px-2 py-1.5 text-sm ${i === at ? 'bg-accent-soft' : ''}`}>
+                <li key={r.id ?? 'new'} role="option" aria-selected={i === at} onMouseMove={() => i !== at && setActive(i)} onClick={() => void add(r)} className={`flex cursor-pointer items-center justify-between rounded px-2 py-1.5 text-sm ${i === at ? 'bg-accent' : ''}`}>
                   <span>{r.id == null ? `Create the list “${r.name}”` : r.name}</span>
                   <span className="text-xs tabular-nums text-ink-3">{r.count?.toLocaleString()}</span>
                 </li>
@@ -216,7 +216,7 @@ function Jev({ question: initial = '' }: { question?: string }) {
           </p>
           <label className="block text-sm font-medium">
             Keep items scoring at least {threshold.toFixed(2)}
-            <input type="range" min={0.05} max={0.95} step={0.05} value={threshold} onChange={(e) => (setThreshold(Number(e.target.value)), setEstimate(null))} className="mt-1 block w-full accent-(--accent)" />
+            <input type="range" min={0.05} max={0.95} step={0.05} value={threshold} onChange={(e) => (setThreshold(Number(e.target.value)), setEstimate(null))} className="mt-1 block w-full accent-(--primary)" />
           </label>
           {estimate && (
             <p role="status" className="rounded-md bg-sunken px-3 py-2 text-sm">

@@ -1,0 +1,132 @@
+/*
+ * The landing page's three candidate looks, as token values on `.landing[data-look]`.
+ * Each sets the same variables the app's stylesheet defines, plus a display face.
+ * The two not chosen are deleted with their fonts.
+ */
+@import '@fontsource-variable/source-serif-4';
+@import '@fontsource-variable/schibsted-grotesk';
+@import '@fontsource-variable/archivo/wdth.css';
+@import '@fontsource/ibm-plex-mono/latin-400.css';
+@import '@fontsource/ibm-plex-mono/latin-500.css';
+
+.landing {
+  --font-display: var(--font-sans);
+  --display-weight: 600;
+  --display-tracking: -0.03em;
+  --display-stretch: 100%;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  background: var(--bg);
+  color: var(--ink);
+}
+.landing .display {
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-stretch: var(--display-stretch);
+  letter-spacing: var(--display-tracking);
+  text-wrap: balance;
+}
+
+/* A. Paper: the app's own cool paper and indigo, with a book serif for the headline. */
+.landing[data-look='a'] {
+  --font-display: 'Source Serif 4 Variable', Georgia, serif;
+  --display-weight: 560;
+  --display-tracking: -0.025em;
+}
+
+/* B. Treasury: always dark, lit by the turmeric the app keeps for the item in focus. */
+.landing[data-look='b'] {
+  color-scheme: dark;
+  --font-display: 'Schibsted Grotesk Variable', var(--font-sans);
+  --display-weight: 700;
+  --display-tracking: -0.04em;
+  --bg: #0c0f13;
+  --surface: #14181e;
+  --sunken: #090b0e;
+  --ink: #f1ede4;
+  --ink-2: #b9b6ae;
+  --ink-3: #85837d;
+  --line: #262b33;
+  --primary: #f0b429;
+  --primary-foreground: #14110a;
+  --accent: #2a2312;
+  --mark: #f0b429;
+  --danger: #ff8a80;
+  --ok: #6fd39c;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.5), 0 24px 60px rgb(0 0 0 / 0.55);
+}
+
+/* C. Poster: black on white, a wide grotesque set very large, square corners, one turmeric block. */
+.landing[data-look='c'] {
+  --font-display: 'Archivo Variable', var(--font-sans);
+  --display-weight: 800;
+  --display-stretch: 112%;
+  --display-tracking: -0.02em;
+  --radius-sm: 0;
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --sunken: #f1f1ef;
+  --ink: #0b0b0b;
+  --ink-2: #3d3d3b;
+  --ink-3: #6b6b68;
+  --line: #0b0b0b;
+  --primary: #0b0b0b;
+  --primary-foreground: #ffffff;
+  --accent: #fbe7a8;
+  --mark: #f0b429;
+  --shadow: 6px 6px 0 #0b0b0b;
+}
+:root[data-theme='dark'] .landing[data-look='c'] {
+  --bg: #0b0b0b;
+  --surface: #0b0b0b;
+  --sunken: #1a1a19;
+  --ink: #f5f5f2;
+  --ink-2: #c9c9c5;
+  --ink-3: #94948f;
+  --line: #f5f5f2;
+  --primary: #f5f5f2;
+  --primary-foreground: #0b0b0b;
+  --accent: #4a3a08;
+  --shadow: 6px 6px 0 #f0b429;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .landing[data-look='c'] {
+    --bg: #0b0b0b;
+    --surface: #0b0b0b;
+    --sunken: #1a1a19;
+    --ink: #f5f5f2;
+    --ink-2: #c9c9c5;
+    --ink-3: #94948f;
+    --line: #f5f5f2;
+    --primary: #f5f5f2;
+    --primary-foreground: #0b0b0b;
+    --accent: #4a3a08;
+    --shadow: 6px 6px 0 #f0b429;
+  }
+}
+
+/* The marked half of the headline, per look. */
+.landing .hero-mark {
+  text-decoration: underline var(--mark) 0.11em;
+  text-underline-offset: 0.14em;
+  text-decoration-skip-ink: none;
+}
+.landing[data-look='b'] .hero-mark {
+  text-decoration: none;
+  color: var(--mark);
+}
+.landing[data-look='c'] .hero-mark {
+  text-decoration: none;
+  background: var(--mark);
+  color: #0b0b0b;
+  padding: 0 0.12em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+/* On the turmeric square the ribbon is cut out in the dark instead of drawn in turmeric. */
+.landing[data-look='b'] [data-logo] > span {
+  background: var(--primary-foreground);
+}

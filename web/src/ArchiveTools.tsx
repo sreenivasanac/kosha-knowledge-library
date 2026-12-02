@@ -126,7 +126,7 @@ export function ArchiveTools() {
       </div>
       {progress && (
         <div className="space-y-1.5 text-sm" role="status" aria-live="polite">
-          <progress className="h-2 w-full accent-(--accent)" max={Math.max(progress.total, 1)} value={progress.done} aria-label="Removal progress" />
+          <progress className="h-2 w-full accent-(--primary)" max={Math.max(progress.total, 1)} value={progress.done} aria-label="Removal progress" />
           <p>
             {running && silent ? `The extension stopped answering, so the state of this run is not known (last seen: ${progress.done} of ${progress.total}). Still checking; if this stays, reload the extension in chrome://extensions.` : running ? `Removing ${progress.done} of ${progress.total}…` : progress.status === 'error' ? `Stopped: ${progress.note ?? 'error'}` : 'Finished.'} {progress.removed} removed, {progress.already_gone} already gone, {progress.failed} failed
             {progress.deferred ? `, ${progress.deferred} left for the next run` : ''}

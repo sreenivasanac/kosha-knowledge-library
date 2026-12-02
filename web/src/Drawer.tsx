@@ -182,13 +182,13 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
               <p className="text-sm text-ink-2">
                 Replying to {item.reply_to.author_handle ? `@${item.reply_to.author_handle}` : 'a post'}.{' '}
                 {item.reply_to.item_id ? (
-                  <button className="text-accent hover:underline" onClick={() => setSearch({ item: item.reply_to!.item_id! })}>
+                  <button className="text-primary hover:underline" onClick={() => setSearch({ item: item.reply_to!.item_id! })}>
                     Show that post
                   </button>
                 ) : item.reply_to.target_state === 'unavailable' ? (
                   'That post is unavailable.'
                 ) : item.source === 'x' ? (
-                  <a className="text-accent hover:underline" href={`https://x.com/i/status/${item.reply_to.source_id}`} target="_blank" rel="noopener noreferrer">
+                  <a className="text-primary hover:underline" href={`https://x.com/i/status/${item.reply_to.source_id}`} target="_blank" rel="noopener noreferrer">
                     Open that post at the source
                   </a>
                 ) : null}
@@ -205,7 +205,7 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
                       </span>
                       {/* Keys act on the post the reader shows; this makes another post of the thread that one. */}
                       {t.id !== item.id && (
-                        <button className="text-accent hover:underline" onClick={() => setSearch({ item: t.id })}>
+                        <button className="text-primary hover:underline" onClick={() => setSearch({ item: t.id })}>
                           Open
                         </button>
                       )}

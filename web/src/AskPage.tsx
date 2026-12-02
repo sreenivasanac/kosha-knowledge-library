@@ -81,14 +81,14 @@ function InlineText({ parts }: { parts: Inline[] }) {
         if (p.kind === 'code') return <code key={i} className="rounded bg-sunken px-1 text-[0.9em]">{p.text}</code>;
         if (p.kind === 'link')
           return (
-            <a key={i} href={p.href} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
+            <a key={i} href={p.href} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
               {p.text}
             </a>
           );
         if (p.kind === 'cite')
           return (
             // A citation moves the focus ribbon to the cited card below.
-            <button key={i} className="mx-0.5 rounded bg-accent-soft px-1 text-xs font-semibold tabular-nums text-accent hover:underline" title="Show the cited item" onClick={() => focusItem(p.id)}>
+            <button key={i} className="mx-0.5 rounded bg-accent px-1 text-xs font-semibold tabular-nums text-primary hover:underline" title="Show the cited item" onClick={() => focusItem(p.id)}>
               {p.id}
             </button>
           );

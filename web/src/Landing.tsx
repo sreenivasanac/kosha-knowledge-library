@@ -5,13 +5,23 @@
  */
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { ArrowDown, Search, Star } from 'lucide-react';
+import { ArrowDown, ArrowRight, Search } from 'lucide-react';
+import { motion } from 'motion/react';
 import { useState, type ReactNode } from 'react';
 import { LEGACY_CONFIG, publicConfigQuery } from './api';
-import { APP_NAME, AUTHOR, HERO_LINE, LICENSE_NAME, LINKS, MODES, REPO_URL } from './constants';
+import { APP_NAME, AUTHOR, LICENSE_NAME, LINKS, MODES, REPO_URL } from './constants';
 import { KeyTour } from './Onboarding';
 import { tokenize } from './query';
 import { Logo } from './ui';
+import { buttonVariants } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
+import { HERO } from './landing/copy';
+import { HeroDemo } from './landing/HeroDemo';
+
+/** The entrance curve of the landing page's few motions. */
+const EASE_OUT = [0.23, 1, 0.32, 1] as const;
+/** Where "Try the demo" goes when the server names no demo of its own. */
+const DEMO_FALLBACK_URL = 'https://kosha-demo.pragnyalabs.com';
 
 /** The query the Search block shows, and what each part of it means. Chips come from the app's own tokeniser. */
 const SAMPLE_QUERY = 'from:karpathy has:video #AI/RAG "prompt caching"';
@@ -43,7 +53,7 @@ function Code({ children, label }: { children: string; label: string }) {
     <figure className="overflow-hidden rounded-lg border border-line bg-sunken">
       <figcaption className="flex items-center justify-between border-b border-line px-3 py-1.5 text-xs text-ink-2">
         {label}
-        <button className="rounded px-1.5 py-0.5 font-medium text-accent hover:underline" onClick={() => navigator.clipboard.writeText(children).then(() => setCopied(true), () => undefined)}>
+        <button className="rounded px-1.5 py-0.5 font-medium text-primary hover:underline" onClick={() => navigator.clipboard.writeText(children).then(() => setCopied(true), () => undefined)}>
           {copied ? 'Copied' : 'Copy'}
         </button>
       </figcaption>
@@ -90,7 +100,7 @@ function CaptureVisual() {
         ))}
       </ul>
       <ArrowDown aria-hidden className="mx-auto text-ink-3 sm:-rotate-90" />
-      <div className="rounded-md border-2 border-accent bg-accent-soft px-4 py-4">
+      <div className="rounded-md border-2 border-primary bg-accent px-4 py-4">
         <p className="flex items-center gap-2 font-semibold">
           <Logo size={20} /> Your {APP_NAME} server
         </p>
@@ -118,7 +128,7 @@ function TagTreeVisual() {
   return (
     <ul aria-label="A sample tag tree" className="rounded-lg border border-line bg-surface p-2 text-sm">
       {SAMPLE_TREE.map(([depth, name, count]) => (
-        <li key={name} className={`flex items-center gap-2 rounded-md px-2 py-1 ${name === 'RAG & Search' ? 'bg-accent-soft font-semibold text-accent' : 'text-ink-2'}`} style={{ paddingLeft: 8 + depth * 14 }}>
+        <li key={name} className={`flex items-center gap-2 rounded-md px-2 py-1 ${name === 'RAG & Search' ? 'bg-accent font-semibold text-primary' : 'text-ink-2'}`} style={{ paddingLeft: 8 + depth * 14 }}>
           <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-ink-3" />
           <span className="min-w-0 flex-1 truncate">{name}</span>
           <span className="text-xs tabular-nums text-ink-3">{count}</span>
@@ -133,13 +143,13 @@ function SearchVisual() {
   return (
     <div className="space-y-3 rounded-xl border border-line bg-surface p-4 sm:p-5">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-md border border-accent px-3 outline-2 outline-accent-soft">
+        <div className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-md border border-primary px-3 outline-2 outline-accent">
           <Search size={16} aria-hidden className="shrink-0 text-ink-3" />
           <span className="truncate font-mono text-sm">{SAMPLE_QUERY}</span>
         </div>
         <div aria-hidden className="flex rounded-md border border-line p-0.5 text-xs">
           {MODES.map((m, i) => (
-            <span key={m} className={`rounded px-2 py-1 capitalize ${i === 0 ? 'bg-accent-soft font-semibold text-accent' : 'text-ink-2'}`}>
+            <span key={m} className={`rounded px-2 py-1 capitalize ${i === 0 ? 'bg-accent font-semibold text-primary' : 'text-ink-2'}`}>
               {m}
             </span>
           ))}
@@ -149,7 +159,7 @@ function SearchVisual() {
         {tokens.map((t, i) => (
           <div key={t.start} className="contents">
             <dt>
-              <span className="inline-block rounded bg-accent-soft px-2 py-0.5 font-mono text-[0.8rem] text-accent">{t.raw}</span>
+              <span className="inline-block rounded bg-accent px-2 py-0.5 font-mono text-[0.8rem] text-primary">{t.raw}</span>
             </dt>
             <dd className="text-ink-2 max-sm:-mt-1 max-sm:mb-1">{SAMPLE_MEANING[i]}</dd>
           </div>
@@ -164,8 +174,11 @@ export function Landing() {
   const nav = 'rounded px-2 py-1 text-sm text-ink-2 hover:text-ink';
   const wrap = 'mx-auto w-full max-w-6xl px-4 sm:px-6';
   const demo = config.demo_url;
+  // While the three looks are being compared: `?look=a|b|c` picks one. Removed once one is chosen.
+  const look = new URLSearchParams(location.search).get('look') ?? 'a';
+  const split = look === 'b';
   return (
-    <div id="top">
+    <div id="top" className="landing min-h-dvh" data-look={look}>
       <header className="sticky top-0 z-20 border-b border-line bg-bg/90 backdrop-blur">
         <nav aria-label="Page" className={`${wrap} flex h-14 items-center gap-1`}>
           <a href="#top" className="mr-auto flex items-center gap-2 text-lg font-semibold tracking-tight">
@@ -174,52 +187,42 @@ export function Landing() {
           <a href="#features" className={`${nav} max-md:hidden`}>
             Features
           </a>
+          <a href="#compare" className={`${nav} max-md:hidden`}>
+            Compare
+          </a>
           <a href="#self-host" className={`${nav} max-md:hidden`}>
             Self-host
           </a>
-          {demo && (
-            <a href={demo} className={`${nav} max-md:hidden`}>
-              Demo
-            </a>
-          )}
           <a href={LINKS.repo} className={nav}>
             GitHub
           </a>
-          <Link to="/login" className="btn ml-1">
+          <Link to="/login" className={cn(buttonVariants({ variant: 'outline' }), 'ml-1')}>
             Sign in
           </Link>
         </nav>
       </header>
 
       <main>
-        <section className={`${wrap} pb-10 pt-12 sm:pt-16`}>
-          {/* The turmeric ribbon is how the app marks the item in focus; here it marks the one line that matters. */}
-          <div className="max-w-4xl border-l-4 border-mark pl-5 sm:pl-7">
-            <h1 className="text-[clamp(2.1rem,5.4vw,3.9rem)] font-semibold leading-[1.05] tracking-[-0.03em]">{HERO_LINE}</h1>
-            <p className="mt-5 max-w-2xl text-lg text-ink-2">
-              {APP_NAME} keeps a copy of your X bookmarks and LinkedIn saved posts, sorts them into a tag tree, and finds them again by keyword or by meaning. It is free and open source.
-            </p>
-            <div className="mt-7 flex flex-wrap gap-3">
-              {demo && (
-                <a href={demo} className="btn btn-primary h-11 px-5 text-base">
-                  Try the demo
-                </a>
-              )}
-              <a href="#self-host" className={`btn h-11 px-5 text-base ${demo ? '' : 'btn-primary'}`}>
-                Self-host it
+        <section className={`${wrap} pb-14 pt-12 sm:pt-20 ${split ? 'grid items-center gap-x-12 gap-y-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]' : ''}`}>
+          <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease: EASE_OUT }} className={split ? '' : 'max-w-5xl'}>
+            <h1 className={`display leading-[1.02] ${look === 'c' ? 'text-[clamp(2.3rem,6.4vw,5.5rem)] uppercase [word-spacing:0.08em]' : split ? 'text-[clamp(2.4rem,4.6vw,4.2rem)]' : 'text-[clamp(2.4rem,6.2vw,5rem)]'}`}>
+              {HERO.headline[0]} {!split && <br className="max-lg:hidden" />}
+              <span className="hero-mark">{HERO.headline[1]}</span>
+            </h1>
+            <p className="mt-6 max-w-[38rem] text-lg leading-relaxed text-ink-2 sm:text-xl">{HERO.sub}</p>
+            <div className="mt-8 flex flex-wrap gap-3">
+              <a href={demo ?? DEMO_FALLBACK_URL} className={cn(buttonVariants({ size: 'xl' }))}>
+                {HERO.primary} <ArrowRight data-icon="inline-end" />
               </a>
-              {/* A plain link to the repository page, where the Star button is; no script from GitHub is loaded. */}
-              <a href={LINKS.repo} className="btn h-11 gap-2 px-5 text-base">
-                <Star size={16} aria-hidden /> Star on GitHub
+              <a href="#self-host" className={cn(buttonVariants({ size: 'xl', variant: 'outline' }))}>
+                {HERO.secondary}
               </a>
             </div>
-          </div>
-          <div className="mt-10 sm:mt-12">
-            <picture>
-              <source srcSet="/landing/app.webp" type="image/webp" />
-              <Shot eager src="/landing/app.png" alt={`The ${APP_NAME} library: a search with qualifier chips, results as compact rows, and the tag tree in the sidebar`} width={1440} height={900} />
-            </picture>
-          </div>
+            <p className="mt-4 text-sm text-ink-3">{HERO.reassure}</p>
+          </motion.div>
+          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, delay: 0.12, ease: EASE_OUT }} className={split ? 'min-w-0' : 'mt-12 sm:mt-16'}>
+            <HeroDemo />
+          </motion.div>
         </section>
 
         <section aria-label="In short" className="border-y border-line bg-surface">
@@ -270,7 +273,7 @@ export function Landing() {
           </Feature>
         </div>
 
-        <section className="border-y border-line bg-accent-soft">
+        <section className="border-y border-line bg-accent">
           <div className={`${wrap} grid gap-x-14 gap-y-6 py-14 lg:grid-cols-12`}>
             <h2 className="text-3xl font-semibold tracking-tight lg:col-span-5">Your data stays yours</h2>
             <div className="space-y-4 lg:col-span-7">

@@ -127,10 +127,10 @@ export function TagPicker({ mode, ids }: { mode: 'add' | 'remove'; ids: number[]
       <ul id="tag-options" role="listbox" aria-label="Tags" className="max-h-[46vh] overflow-y-auto py-1">
         {rows.length === 0 && <li className="px-3 py-3 text-sm text-ink-3">{mode === 'remove' ? 'No tag on the selection matches.' : 'No tags yet. Type a name to create the first one.'}</li>}
         {rows.map((r, i) => (
-          <li key={`${r.kind}-${r.tagId ?? r.path}`} id={`tag-option-${i}`} role="option" aria-selected={i === at} onMouseMove={() => i !== at && moveTo(i)} onClick={() => !busy && void (r.kind === 'current' && !partial(r) ? (mode === 'remove' ? remove(r) : undefined) : add(r))} className={`flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm ${i === at ? 'bg-accent-soft' : ''}`}>
+          <li key={`${r.kind}-${r.tagId ?? r.path}`} id={`tag-option-${i}`} role="option" aria-selected={i === at} onMouseMove={() => i !== at && moveTo(i)} onClick={() => !busy && void (r.kind === 'current' && !partial(r) ? (mode === 'remove' ? remove(r) : undefined) : add(r))} className={`flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm ${i === at ? 'bg-accent' : ''}`}>
             {r.kind === 'create' ? (
               <>
-                <Plus size={14} aria-hidden className="text-accent" />
+                <Plus size={14} aria-hidden className="text-primary" />
                 <span>
                   Create <strong className="font-semibold">#{r.path}</strong>
                   {r.path.includes('/') && <span className="text-ink-3"> (with any missing levels)</span>}
@@ -145,7 +145,7 @@ export function TagPicker({ mode, ids }: { mode: 'add' | 'remove'; ids: number[]
                 {r.kind === 'current' ? (
                   <>
                     {n > 1 && <span className="text-xs text-ink-3">on {r.on} of {n}{partial(r) && i === at && ' · Enter adds it to the rest'}</span>}
-                    <span className={`rounded px-1.5 py-px text-xs font-medium ${r.role === 'primary' ? 'bg-accent text-surface' : r.role === 'secondary' ? 'border border-accent text-accent' : 'bg-sunken text-ink-2'}`}>{new Set(r.roles).size > 1 ? 'mixed' : n > 1 && r.role === 'other' ? 'on' : r.role}</span>
+                    <span className={`rounded px-1.5 py-px text-xs font-medium ${r.role === 'primary' ? 'bg-primary text-surface' : r.role === 'secondary' ? 'border border-primary text-primary' : 'bg-sunken text-ink-2'}`}>{new Set(r.roles).size > 1 ? 'mixed' : n > 1 && r.role === 'other' ? 'on' : r.role}</span>
                     <button aria-label={`Remove ${r.path}`} title="Remove (Backspace)" disabled={busy} className="grid h-6 w-6 place-items-center rounded text-ink-3 hover:bg-sunken hover:text-danger" onClick={(e) => (e.stopPropagation(), void remove(r))}>
                       <X size={13} />
                     </button>

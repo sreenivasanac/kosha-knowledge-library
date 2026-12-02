@@ -75,14 +75,14 @@ export function Login() {
           {canSignUp(config.signups, undefined) && (
             <p>
               No account yet?{' '}
-              <Link to="/signup" className="text-accent hover:underline">
+              <Link to="/signup" className="text-primary hover:underline">
                 Create one
               </Link>
             </p>
           )}
           {config.landing && (
             <p>
-              <Link to="/" className="text-accent hover:underline">
+              <Link to="/" className="text-primary hover:underline">
                 What is {APP_NAME}?
               </Link>
             </p>
@@ -175,7 +175,7 @@ export function Setup() {
 const signInLink = (
   <p>
     Already have an account?{' '}
-    <Link to="/login" className="text-accent hover:underline">
+    <Link to="/login" className="text-primary hover:underline">
       Sign in
     </Link>
   </p>
@@ -190,7 +190,7 @@ export function Signup() {
       <AuthFrame title="Sign-up is closed" intro={config.signups === 'invite' ? 'This server takes new accounts by invitation. Ask its admin for an invite link.' : 'This server does not take new accounts. Its admin can create one for you.'} footer={signInLink}>
         <p className="text-sm text-ink-2">
           {APP_NAME} is free to run yourself:{' '}
-          <a className="text-accent hover:underline" href={LINKS.readme}>
+          <a className="text-primary hover:underline" href={LINKS.readme}>
             how to self-host
           </a>
           .

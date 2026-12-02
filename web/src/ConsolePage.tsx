@@ -116,7 +116,7 @@ export function ConsolePage() {
           void run(text);
         }}
       >
-        <div className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 focus-within:border-accent">
+        <div className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 focus-within:border-primary">
           <span aria-hidden className="font-mono text-ink-3">
             ›
           </span>
@@ -160,7 +160,7 @@ export function ConsolePage() {
         <ul className="mt-5 space-y-1 text-sm" aria-label="Examples">
           {EXAMPLES.map((example) => (
             <li key={example}>
-              <button className="rounded px-1.5 py-0.5 font-mono text-accent hover:bg-accent-soft" onClick={() => (setText(example), input.current?.focus())}>
+              <button className="rounded px-1.5 py-0.5 font-mono text-primary hover:bg-accent" onClick={() => (setText(example), input.current?.focus())}>
                 {example}
               </button>
             </li>

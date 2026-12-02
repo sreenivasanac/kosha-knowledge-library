@@ -48,7 +48,7 @@ function TagEditor({ tag, all }: { tag: FlatTag; all: FlatTag[] }) {
     <section aria-label={`Edit ${tag.path}`} className="space-y-4 rounded-lg border border-line bg-surface p-4">
       <div className="flex items-baseline justify-between gap-3">
         <h2 className="min-w-0 truncate font-semibold">{tag.path.split('/').join(' › ')}</h2>
-        <button className="shrink-0 text-sm text-accent hover:underline" onClick={() => goQuery(`#${quoteValue(tag.path)}`)}>
+        <button className="shrink-0 text-sm text-primary hover:underline" onClick={() => goQuery(`#${quoteValue(tag.path)}`)}>
           Show its {tag.node.count.toLocaleString()} items
         </button>
       </div>
@@ -182,7 +182,7 @@ export function TagsPage() {
             <ul aria-label="Tag tree" className="max-h-[70vh] overflow-y-auto pb-2">
               {shown.map((t) => (
                 <li key={t.id}>
-                  <button aria-current={t.id === selected || undefined} onClick={() => setSelected(t.id)} title={t.node.description ?? undefined} className={`flex w-full items-center gap-2 py-1 pr-3 text-left text-sm ${t.id === selected ? 'bg-accent-soft font-semibold text-accent' : 'hover:bg-sunken'}`} style={{ paddingLeft: 12 + (filter ? 0 : t.depth * 18) }}>
+                  <button aria-current={t.id === selected || undefined} onClick={() => setSelected(t.id)} title={t.node.description ?? undefined} className={`flex w-full items-center gap-2 py-1 pr-3 text-left text-sm ${t.id === selected ? 'bg-accent font-semibold text-primary' : 'hover:bg-sunken'}`} style={{ paddingLeft: 12 + (filter ? 0 : t.depth * 18) }}>
                     <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: t.node.color ?? 'var(--ink-3)' }} />
                     <span className="min-w-0 flex-1 truncate">{filter ? t.path : t.node.name}</span>
                     <span className="text-xs tabular-nums text-ink-3">{t.node.count.toLocaleString()}</span>
@@ -426,9 +426,9 @@ export function ProposedPage() {
                   )}
                   <span className="flex-1" />
                   <button className="btn" aria-pressed={doubtful} onClick={() => setDoubtful(!doubtful)} title={`Only items an agent attached with confidence below ${DOUBTFUL_BELOW}`}>
-                    <span className={doubtful ? 'text-accent' : ''}>Doubtful only</span> <Keys keys={bindings['proposed.doubtful']} />
+                    <span className={doubtful ? 'text-primary' : ''}>Doubtful only</span> <Keys keys={bindings['proposed.doubtful']} />
                   </button>
-                  <button className="text-sm text-accent hover:underline" onClick={() => goQuery(`#${quoteValue(focused.path)}`)}>
+                  <button className="text-sm text-primary hover:underline" onClick={() => goQuery(`#${quoteValue(focused.path)}`)}>
                     Open in the library
                   </button>
                 </div>

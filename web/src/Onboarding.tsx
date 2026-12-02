@@ -37,7 +37,7 @@ function Choice<T extends string | number>({ label, options, value, onChange }: 
       <legend className="mb-1 text-sm font-medium">{label}</legend>
       <div className="inline-flex rounded-md border border-line bg-surface p-0.5">
         {options.map((o) => (
-          <label key={o} className="cursor-pointer rounded px-3 py-1 text-sm capitalize has-checked:bg-accent-soft has-checked:font-semibold has-checked:text-accent has-focus-visible:outline-2 has-focus-visible:outline-accent">
+          <label key={o} className="cursor-pointer rounded px-3 py-1 text-sm capitalize has-checked:bg-accent has-checked:font-semibold has-checked:text-primary has-focus-visible:outline-2 has-focus-visible:outline-primary">
             <input type="radio" className="sr-only" name={label} checked={o === value} onChange={() => onChange(o)} />
             {o}
           </label>
@@ -76,7 +76,7 @@ function SourcesStep() {
       <Part title="1. Install the browser extension">
         <p className="text-sm text-ink-2">
           Kosha Capture copies your X bookmarks and LinkedIn saved posts while you look at them in your own browser. It never sees your passwords.{' '}
-          <a className="text-accent hover:underline" href={LINKS.extension} target="_blank" rel="noreferrer">
+          <a className="text-primary hover:underline" href={LINKS.extension} target="_blank" rel="noreferrer">
             How to install it
           </a>
         </p>
@@ -122,7 +122,7 @@ function AiStep() {
   const { s, ready, patch } = useSettings();
   return (
     <>
-      <p className="rounded-md bg-accent-soft px-3 py-2 text-sm">
+      <p className="rounded-md bg-accent px-3 py-2 text-sm">
         <span className="font-semibold">All of these are optional.</span> Without any key, {APP_NAME} still captures, searches by keyword and lets you tag by hand.
       </p>
       <Part title="Keys">
@@ -168,14 +168,14 @@ function MediaStep({ admin }: { admin: boolean }) {
         <p className="text-sm text-ink-2">Transcripts of video and audio and descriptions of images make them searchable. Each one is a paid call to the AI keys from the previous step.</p>
         <div className="space-y-1.5">
           <label className="flex items-start gap-2 text-sm">
-            <input type="radio" name="media-text" className="mt-1 accent-(--accent)" checked={!auto} onChange={() => canAuto && void patch({ [MEDIA_TEXT_AUTO]: false })} />
+            <input type="radio" name="media-text" className="mt-1 accent-(--primary)" checked={!auto} onChange={() => canAuto && void patch({ [MEDIA_TEXT_AUTO]: false })} />
             <span>
               On demand
               <span className="block text-xs text-ink-3">You choose the items and see the cost before anything runs.</span>
             </span>
           </label>
           <label className="flex items-start gap-2 text-sm">
-            <input type="radio" name="media-text" className="mt-1 accent-(--accent)" checked={auto} disabled={!canAuto} onChange={() => void patch({ [MEDIA_TEXT_AUTO]: true })} />
+            <input type="radio" name="media-text" className="mt-1 accent-(--primary)" checked={auto} disabled={!canAuto} onChange={() => void patch({ [MEDIA_TEXT_AUTO]: true })} />
             <span className={canAuto ? '' : 'text-ink-3'}>
               Automatically for new items
               <span className="block text-xs text-ink-3">{canAuto ? 'Runs as items arrive, within the monthly cap.' : 'Not available on this server yet.'}</span>
@@ -307,8 +307,8 @@ export function Onboarding() {
             const state = status.steps[s] ?? 'todo';
             return (
               <li key={s} className="min-w-0 flex-1">
-                <button aria-current={s === step ? 'step' : undefined} onClick={() => setChosen(s)} className={`flex w-full items-center gap-2 border-t-2 px-1 py-2 text-left ${s === step ? 'border-accent font-semibold text-ink' : 'border-line text-ink-2 hover:text-ink'}`}>
-                  <span className={`grid h-5 w-5 shrink-0 place-items-center rounded-full text-xs ${state === 'done' ? 'bg-ok text-surface' : s === step ? 'bg-accent text-surface' : 'bg-sunken text-ink-2'}`}>{state === 'done' ? <Check size={12} aria-label="Done" /> : i + 1}</span>
+                <button aria-current={s === step ? 'step' : undefined} onClick={() => setChosen(s)} className={`flex w-full items-center gap-2 border-t-2 px-1 py-2 text-left ${s === step ? 'border-primary font-semibold text-ink' : 'border-line text-ink-2 hover:text-ink'}`}>
+                  <span className={`grid h-5 w-5 shrink-0 place-items-center rounded-full text-xs ${state === 'done' ? 'bg-ok text-surface' : s === step ? 'bg-primary text-surface' : 'bg-sunken text-ink-2'}`}>{state === 'done' ? <Check size={12} aria-label="Done" /> : i + 1}</span>
                   <span className="truncate max-sm:hidden">{STEP_TITLES[s]}</span>
                 </button>
               </li>

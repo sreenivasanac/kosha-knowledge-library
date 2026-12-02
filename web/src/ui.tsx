@@ -100,7 +100,7 @@ export function ErrorNote({ error, retry, what }: { error: unknown; retry?: () =
 /** The bookmark-ribbon mark. `size` is the square's side in pixels. */
 export function Logo({ size = 24 }: { size?: number }) {
   return (
-    <span aria-hidden className="grid shrink-0 place-items-center bg-accent" style={{ width: size, height: size, borderRadius: size * 0.25 }}>
+    <span aria-hidden data-logo className="grid shrink-0 place-items-center bg-primary" style={{ width: size, height: size, borderRadius: size * 0.25 }}>
       <span className="bg-mark [clip-path:polygon(0_0,100%_0,100%_100%,50%_72%,0_100%)]" style={{ width: size * 0.34, height: size * 0.58 }} />
     </span>
   );
@@ -118,7 +118,7 @@ export function Card({ title, children, id }: { title: string; children: ReactNo
 export function Toggle({ label, help, checked, onChange, disabled }: { label: string; help: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
     <label className="flex items-start gap-3">
-      <input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} className="mt-1 h-4 w-4 accent-(--accent)" />
+      <input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} className="mt-1 h-4 w-4 accent-(--primary)" />
       <span>
         <span className="block text-sm font-medium">{label}</span>
         <span className="block text-sm text-ink-2">{help}</span>

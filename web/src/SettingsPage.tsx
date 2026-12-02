@@ -100,7 +100,7 @@ function Spend() {
             </div>
             {/* The numbers above say it; the bar only shows how near the cap is. */}
             <div aria-hidden className="mt-1 h-1.5 overflow-hidden rounded-full bg-sunken">
-              <div className={`h-full ${c.spent_usd >= c.cap_usd ? 'bg-danger' : 'bg-accent'}`} style={{ width: `${c.cap_usd > 0 ? Math.min(100, (c.spent_usd / c.cap_usd) * 100) : 100}%` }} />
+              <div className={`h-full ${c.spent_usd >= c.cap_usd ? 'bg-danger' : 'bg-primary'}`} style={{ width: `${c.cap_usd > 0 ? Math.min(100, (c.spent_usd / c.cap_usd) * 100) : 100}%` }} />
             </div>
           </li>
         ))}
@@ -329,10 +329,10 @@ function Keybindings() {
                 <th scope="row" className="py-1.5 text-left font-normal">
                   {a.label}
                 </th>
-                <td className="w-40 py-1.5">{capturing === a.id ? <span className="text-accent">{strokes.length ? strokes.join(' ') + ' …' : 'Press keys…'}</span> : <Keys keys={bindings[a.id]} />}</td>
+                <td className="w-40 py-1.5">{capturing === a.id ? <span className="text-primary">{strokes.length ? strokes.join(' ') + ' …' : 'Press keys…'}</span> : <Keys keys={bindings[a.id]} />}</td>
                 <td className="w-36 whitespace-nowrap py-1.5 text-right">
                   {bindings[a.id] !== defaults[a.id] && (
-                    <button className="mr-2 text-xs text-accent hover:underline" onClick={() => commit(a.id, defaults[a.id])}>
+                    <button className="mr-2 text-xs text-primary hover:underline" onClick={() => commit(a.id, defaults[a.id])}>
                       Reset
                     </button>
                   )}
@@ -406,7 +406,7 @@ export function SettingsPage() {
                   {Object.entries(LANGUAGES).map(([code, name]) => {
                     const kept = (s.original_languages as string[]).includes(code);
                     return (
-                      <label key={code} className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-sm has-focus-visible:outline-2 has-focus-visible:outline-accent ${kept ? 'border-accent bg-accent-soft text-ink' : 'border-line text-ink-2 hover:border-ink-3'}`}>
+                      <label key={code} className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-sm has-focus-visible:outline-2 has-focus-visible:outline-primary ${kept ? 'border-primary bg-accent text-ink' : 'border-line text-ink-2 hover:border-ink-3'}`}>
                         <input type="checkbox" className="sr-only" checked={kept} onChange={() => void patch({ original_languages: kept ? (s.original_languages as string[]).filter((c) => c !== code) : [...(s.original_languages as string[]), code] })} />
                         {name}
                       </label>
@@ -465,7 +465,7 @@ export function SettingsPage() {
       </PageHeader>
       <div role="tablist" aria-label="Settings sections" className="mb-4 flex max-w-2xl gap-1 overflow-x-auto border-b border-line">
         {tabs.map((t) => (
-          <Link key={t.id} to="/settings" search={{ tab: t.id === 'general' ? undefined : t.id }} role="tab" aria-selected={t.id === tab} className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm ${t.id === tab ? 'border-accent font-semibold text-ink' : 'border-transparent text-ink-2 hover:text-ink'}`}>
+          <Link key={t.id} to="/settings" search={{ tab: t.id === 'general' ? undefined : t.id }} role="tab" aria-selected={t.id === tab} className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm ${t.id === tab ? 'border-primary font-semibold text-ink' : 'border-transparent text-ink-2 hover:text-ink'}`}>
             {t.label}
           </Link>
         ))}

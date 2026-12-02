@@ -31,7 +31,7 @@ function DemoSearches() {
     <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
       Try:
       {searches.map((q) => (
-        <button key={q} className="text-accent hover:underline" onClick={() => goQuery(q)}>
+        <button key={q} className="text-primary hover:underline" onClick={() => goQuery(q)}>
           {q}
         </button>
       ))}
@@ -89,7 +89,7 @@ function TagChips({ q, items }: { q: string; items: Item[] }) {
   const chip = (token: string, label: string, n: number | null) => {
     const on = hasToken(q, token);
     return (
-      <button key={token} aria-pressed={on} onClick={() => setSearch({ q: toggleToken(q, token), page: undefined, item: undefined })} className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-sm ${on ? 'border-accent bg-accent-soft text-accent' : 'border-line bg-surface text-ink-2 hover:border-ink-3'}`}>
+      <button key={token} aria-pressed={on} onClick={() => setSearch({ q: toggleToken(q, token), page: undefined, item: undefined })} className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-sm ${on ? 'border-primary bg-accent text-primary' : 'border-line bg-surface text-ink-2 hover:border-ink-3'}`}>
         {label}
         {n != null && <span className="text-xs tabular-nums text-ink-3">{n.toLocaleString()}</span>}
       </button>
@@ -116,10 +116,10 @@ function BulkBar({ archived }: { archived: boolean }) {
   );
   return (
     // On a phone the bar is fixed at the bottom; on a desktop it takes the toolbar's place, so nothing moves.
-    <div role="toolbar" aria-label="Actions for the selection" className="flex h-10 items-center gap-1 rounded-lg border border-accent bg-surface px-2 max-sm:fixed max-sm:inset-x-2 max-sm:bottom-2 max-sm:z-30 max-sm:overflow-x-auto max-sm:shadow-pop">
+    <div role="toolbar" aria-label="Actions for the selection" className="flex h-10 items-center gap-1 rounded-lg border border-primary bg-surface px-2 max-sm:fixed max-sm:inset-x-2 max-sm:bottom-2 max-sm:z-30 max-sm:overflow-x-auto max-sm:shadow-pop">
       <span className="shrink-0 px-1 text-sm font-semibold tabular-nums">{n.toLocaleString()} selected</span>
       {n < total && (
-        <button className="shrink-0 text-sm text-accent hover:underline max-sm:hidden" onClick={() => runAction('select.all')} title={hint('Select all', 'select.all')}>
+        <button className="shrink-0 text-sm text-primary hover:underline max-sm:hidden" onClick={() => runAction('select.all')} title={hint('Select all', 'select.all')}>
           Select all
         </button>
       )}
@@ -186,7 +186,7 @@ function Toolbar({ s, total }: { s: ReturnType<typeof withDefaults>; total: numb
       </select>
       <div role="radiogroup" aria-label="Layout" className="flex shrink-0 rounded-md border border-line bg-surface p-0.5">
         {views.map(([view, label, icon]) => (
-          <button key={view} role="radio" aria-checked={s.view === view} aria-label={label} title={hint(label, `view.${view}`)} onClick={() => setSearch({ view })} className={`grid h-7 w-7 place-items-center rounded ${s.view === view ? 'bg-accent-soft text-accent' : 'text-ink-2 hover:text-ink'}`}>
+          <button key={view} role="radio" aria-checked={s.view === view} aria-label={label} title={hint(label, `view.${view}`)} onClick={() => setSearch({ view })} className={`grid h-7 w-7 place-items-center rounded ${s.view === view ? 'bg-accent text-primary' : 'text-ink-2 hover:text-ink'}`}>
             {icon}
           </button>
         ))}
@@ -217,7 +217,7 @@ function Pagination({ page, pages, size, view }: { page: number; pages: number; 
               …
             </span>
           ) : (
-            <button key={p} onClick={() => go(p)} aria-current={p === page ? 'page' : undefined} className={`h-8 min-w-8 rounded-md px-2 tabular-nums ${p === page ? 'bg-accent font-semibold text-surface' : 'text-ink-2 hover:bg-sunken'}`}>
+            <button key={p} onClick={() => go(p)} aria-current={p === page ? 'page' : undefined} className={`h-8 min-w-8 rounded-md px-2 tabular-nums ${p === page ? 'bg-primary font-semibold text-surface' : 'text-ink-2 hover:bg-sunken'}`}>
               {p}
             </button>
           ),
@@ -269,7 +269,7 @@ function FirstRun() {
           <span className="font-medium">Point it at this server.</span>
           <span className="mt-1 block text-sm text-ink-2">
             In the extension’s popup enter this server’s address and an API token (
-            <Link to="/settings" className="text-accent hover:underline">
+            <Link to="/settings" className="text-primary hover:underline">
               create one in Settings
             </Link>
             ), then press “Test connection”.

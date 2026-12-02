@@ -146,7 +146,7 @@ export function Palette({ scope, initial = '' }: { scope?: 'tags' | 'lists'; ini
         {commands.map((c, i) => (
           <li key={i} role="presentation">
             {(i === 0 || commands[i - 1].section !== c.section) && <div className="px-4 pb-0.5 pt-2 text-xs font-semibold text-ink-3">{c.section}</div>}
-            <div id={`palette-option-${i}`} role="option" aria-selected={i === at} onMouseMove={() => i !== at && setActive(i)} onClick={() => execute(c)} className={`flex cursor-pointer items-center gap-3 px-4 py-1.5 text-sm ${i === at ? 'bg-accent-soft' : ''}`}>
+            <div id={`palette-option-${i}`} role="option" aria-selected={i === at} onMouseMove={() => i !== at && setActive(i)} onClick={() => execute(c)} className={`flex cursor-pointer items-center gap-3 px-4 py-1.5 text-sm ${i === at ? 'bg-accent' : ''}`}>
               <span className="min-w-0 flex-1">
                 <span className="block truncate">{c.label}</span>
                 {c.detail && <span className="block truncate text-xs text-ink-3">{c.detail}</span>}

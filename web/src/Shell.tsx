@@ -18,7 +18,7 @@ import { useHint } from './ui';
 /** One sidebar row: label on the left, count on the right, highlighted when it is the current view. */
 function Row({ label, count, active, onClick, icon, title, depth = 0, children }: { label: string; count?: number | null; active?: boolean; onClick: () => void; icon?: ReactNode; title?: string; depth?: number; children?: ReactNode }) {
   return (
-    <div className={`group/row flex items-center rounded-md ${active ? 'bg-accent-soft font-semibold text-accent' : 'text-ink-2 hover:bg-sunken hover:text-ink'}`} style={{ paddingLeft: depth * 14 }}>
+    <div className={`group/row flex items-center rounded-md ${active ? 'bg-accent font-semibold text-primary' : 'text-ink-2 hover:bg-sunken hover:text-ink'}`} style={{ paddingLeft: depth * 14 }}>
       {children}
       <button onClick={onClick} title={title} aria-current={active ? 'page' : undefined} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left text-sm">
         {icon}
@@ -78,7 +78,7 @@ function TagTree({ q }: { q: string }) {
     <Section
       title="Tags"
       action={
-        <button className="rounded px-1 text-xs font-medium text-accent hover:underline" onClick={(e) => (e.preventDefault(), void navigate({ to: '/tags' }))}>
+        <button className="rounded px-1 text-xs font-medium text-primary hover:underline" onClick={(e) => (e.preventDefault(), void navigate({ to: '/tags' }))}>
           Manage
         </button>
       }
@@ -184,7 +184,7 @@ function Sidebar({ rail }: { rail: boolean }) {
           <PanelLeftOpen size={17} />
         </button>
         {main.map((m) => (
-          <button key={m.label} className={`btn btn-ghost h-9 w-9 justify-center px-0 ${m.active ? 'bg-accent-soft text-accent' : ''}`} aria-label={m.label} title={hint(m.label, m.action)} onClick={() => runAction(m.action)}>
+          <button key={m.label} className={`btn btn-ghost h-9 w-9 justify-center px-0 ${m.active ? 'bg-accent text-primary' : ''}`} aria-label={m.label} title={hint(m.label, m.action)} onClick={() => runAction(m.action)}>
             {m.icon}
           </button>
         ))}
@@ -199,7 +199,7 @@ function Sidebar({ rail }: { rail: boolean }) {
   return (
     <nav aria-label="Library" className="flex h-full flex-col">
       <div className="flex items-center gap-2 px-3 pb-1 pt-3">
-        <span aria-hidden className="grid h-6 w-6 place-items-center rounded-md bg-accent">
+        <span aria-hidden className="grid h-6 w-6 place-items-center rounded-md bg-primary">
           <span className="h-3.5 w-2 bg-mark [clip-path:polygon(0_0,100%_0,100%_100%,50%_72%,0_100%)]" />
         </span>
         <span className="flex-1 text-lg font-semibold tracking-tight">{APP_NAME}</span>
@@ -342,9 +342,9 @@ export function Shell() {
       <div id="page" className={`${sidebarOpen ? 'lg:pl-64' : 'lg:pl-12'} ${drawerItem != null ? 'min-[1400px]:pr-(--drawer-w)' : ''} ${demo ? '[--banner-h:3rem] sm:[--banner-h:1.75rem]' : ''}`}>
         {demo && (
           // Pinned while the page scrolls. Its height is fixed (two lines on a phone, one above) so the sticky headers below can start under it.
-          <p role="note" className="sticky top-0 z-20 flex h-(--banner-h) flex-wrap content-center items-center justify-center gap-x-2 overflow-hidden border-b border-line bg-accent-soft px-3 py-1 text-center text-xs">
+          <p role="note" className="sticky top-0 z-20 flex h-(--banner-h) flex-wrap content-center items-center justify-center gap-x-2 overflow-hidden border-b border-line bg-accent px-3 py-1 text-center text-xs">
             {DEMO_BANNER}
-            <a className="font-semibold text-accent hover:underline" href={REPO_URL}>
+            <a className="font-semibold text-primary hover:underline" href={REPO_URL}>
               Run your own
             </a>
           </p>

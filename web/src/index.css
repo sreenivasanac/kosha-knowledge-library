@@ -2,6 +2,21 @@
 @import '@fontsource/ibm-plex-sans/latin-500.css';
 @import '@fontsource/ibm-plex-sans/latin-600.css';
 @import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
+@import './landing/looks.css';
+
+/* `dark:` follows the same rule as the tokens below: an explicit choice in Settings, else the system. */
+@custom-variant dark {
+  &:where([data-theme='dark'], [data-theme='dark'] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme='light']), :root:not([data-theme='light']) *) {
+      @slot;
+    }
+  }
+}
 
 /* Colour tokens: cool paper and blue-black ink, an indigo for actions, and a
    turmeric "ribbon" kept for one job only: marking the focused item. */
@@ -13,14 +28,35 @@
   --ink-2: #465160;
   --ink-3: #667180;
   --line: #dce0e6;
-  --accent: #2f3fb8;
-  --accent-soft: #e7eafb;
+  --primary: #2f3fb8;
+  --accent: #e7eafb;
   --mark: #d99a00;
   --danger: #b3261e;
   --ok: #1f7a4d;
   --shadow: 0 1px 2px rgb(23 32 43 / 0.06), 0 8px 28px rgb(23 32 43 / 0.12);
   /* Width of the reader drawer; the page reserves the same space on wide screens. */
   --drawer-w: clamp(420px, calc(100vw - 1000px), 560px);
+}
+/* The names the shadcn components read, pointed at the tokens above so both themes follow.
+   Repeated on `.landing`, because a variable that refers to another is worked out where it is set. */
+:root,
+.landing {
+  --background: var(--bg);
+  --foreground: var(--ink);
+  --card: var(--surface);
+  --card-foreground: var(--ink);
+  --popover: var(--surface);
+  --popover-foreground: var(--ink);
+  --primary-foreground: var(--surface);
+  --secondary: var(--sunken);
+  --secondary-foreground: var(--ink);
+  --muted: var(--sunken);
+  --muted-foreground: var(--ink-2);
+  --accent-foreground: var(--primary);
+  --destructive: var(--danger);
+  --border: var(--line);
+  --input: var(--line);
+  --ring: var(--primary);
 }
 /* Dark follows the system unless Settings picked a theme (`data-theme` on <html>, see prefs.ts).
    The two dark blocks hold the same values: one for "system", one for an explicit choice. */
@@ -36,8 +72,8 @@
   --ink-2: #b6bec9;
   --ink-3: #8b95a2;
   --line: #29313b;
-  --accent: #a3adff;
-  --accent-soft: #232a52;
+  --primary: #a3adff;
+  --accent: #232a52;
   --mark: #f0b429;
   --danger: #ff8a80;
   --ok: #6fd39c;
@@ -52,8 +88,8 @@
     --ink-2: #b6bec9;
     --ink-3: #8b95a2;
     --line: #29313b;
-    --accent: #a3adff;
-    --accent-soft: #232a52;
+    --primary: #a3adff;
+    --accent: #232a52;
     --mark: #f0b429;
     --danger: #ff8a80;
     --ok: #6fd39c;
@@ -70,12 +106,38 @@
   --color-ink-2: var(--ink-2);
   --color-ink-3: var(--ink-3);
   --color-line: var(--line);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
   --color-accent: var(--accent);
-  --color-accent-soft: var(--accent-soft);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --font-heading: var(--font-sans);
   --color-mark: var(--mark);
   --color-danger: var(--danger);
   --color-ok: var(--ok);
   --shadow-pop: var(--shadow);
+}
+
+/* One radius scale (the values the screens already used). Not `inline`, so a scope can change it. */
+@theme {
+  --radius-sm: 0.25rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.75rem;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
 }
 
 html {
@@ -102,11 +164,11 @@ button:disabled {
 }
 /* One focus ring everywhere, visible on both themes. */
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
 ::selection {
-  background: var(--accent-soft);
+  background: var(--accent);
 }
 
 @layer components {
@@ -144,9 +206,9 @@ button:disabled {
     border-color: var(--ink-3);
   }
   .btn-primary {
-    border-color: var(--accent);
-    background: var(--accent);
-    color: var(--surface);
+    border-color: var(--primary);
+    background: var(--primary);
+    color: var(--primary-foreground);
   }
   .btn-danger {
     border-color: var(--danger);
