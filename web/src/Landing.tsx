@@ -7,7 +7,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { ArrowDown, ArrowRight, Check, Play, X } from 'lucide-react';
-import { motion } from 'motion/react';
 import { useState, type ReactNode } from 'react';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -20,8 +19,6 @@ import { HeroDemo } from './landing/HeroDemo';
 import { KeyTour } from './Onboarding';
 import { Logo } from './ui';
 
-/** The entrance curve of the landing page's few motions. */
-const EASE_OUT = [0.23, 1, 0.32, 1] as const;
 /** Where "Try the demo" goes when the server names no demo of its own. */
 const DEMO_FALLBACK_URL = 'https://kosha-demo.pragnyalabs.com';
 
@@ -292,7 +289,7 @@ export function Landing() {
           <a href={LINKS.repo} className={nav}>
             GitHub
           </a>
-          <Link to="/login" className={cn(buttonVariants({ variant: 'outline' }), 'ml-1')}>
+          <Link to="/login" className={cn(buttonVariants({ variant: 'outline' }), 'ml-1 max-sm:h-11 max-sm:px-4')}>
             Sign in
           </Link>
         </nav>
@@ -300,7 +297,7 @@ export function Landing() {
 
       <main>
         <section className={`${wrap} pb-16 pt-12 sm:pt-20`}>
-          <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease: EASE_OUT }} className="max-w-5xl">
+          <div className="max-w-5xl animate-in fade-in slide-in-from-bottom-3 duration-500 ease-[cubic-bezier(0.23,1,0.32,1)]">
             <h1 className="display text-[clamp(2.4rem,6.2vw,5rem)] leading-[1.02]">
               {HERO.headline[0]} <br className="max-lg:hidden" />
               <span className="hero-mark">{HERO.headline[1]}</span>
@@ -315,10 +312,10 @@ export function Landing() {
               </a>
             </div>
             <p className="mt-4 text-sm text-ink-3">{HERO.reassure}</p>
-          </motion.div>
-          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, delay: 0.12, ease: EASE_OUT }} className="mt-12 sm:mt-16">
+          </div>
+          <div className="mt-12 animate-in fade-in slide-in-from-bottom-5 fill-mode-backwards delay-100 duration-700 ease-[cubic-bezier(0.23,1,0.32,1)] sm:mt-16">
             <HeroDemo />
-          </motion.div>
+          </div>
         </section>
 
         <div className="border-y border-line bg-surface">

@@ -79,7 +79,7 @@ These five are the scale. A size written as a one-off value (`text-[0.933rem]`) 
 
 - Nothing that is used many times a day animates: moving the focus, opening the reader, paging, anything started from the keyboard.
 - Occasional things get one short ease-out (`cubic-bezier(0.23, 1, 0.32, 1)`): dialog and menu 150 to 200 ms, toast 200 ms. Never from `scale(0)`, never `transition: all`.
-- The landing page has three motions and no more: the hero entrance, the search demo that types itself once, and results that move into place.
+- The landing page has three motions and no more: the hero entrance, the search demo that types itself once, and results that fade in. They are CSS (`tw-animate-css`); no animation library is loaded.
 - `prefers-reduced-motion` turns all of it off (the stylesheet does this globally).
 
 ## Keyboard

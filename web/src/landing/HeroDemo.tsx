@@ -4,7 +4,6 @@
  * the matching is in samples.ts.
  */
 import { FileText, Image as ImageIcon, Link as LinkIcon, Play, Search, Sparkles } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { MODES, type Mode } from '../constants';
@@ -54,7 +53,7 @@ function Row({ post, why }: { post: SamplePost; why: boolean }) {
 export function HeroDemo() {
   const [query, setQuery] = useState('');
   const [mode, setMode] = useState<Mode>('hybrid');
-  const reduced = useReducedMotion();
+  const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
   // The first example types itself once, unless the visitor got there first or asked for less motion.
   const touched = useRef(false);
   useEffect(() => {
@@ -168,13 +167,11 @@ export function HeroDemo() {
           </p>
           {/* A fixed height, so the page below does not move as results change. */}
           <ul className="h-[21.5rem] divide-y divide-line overflow-y-auto overscroll-contain [mask-image:linear-gradient(to_bottom,black_calc(100%-2.5rem),transparent)]">
-            <AnimatePresence initial={false} mode="popLayout">
-              {result.posts.map((p) => (
-                <motion.li key={p.id} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 px-4 py-3" layout={!reduced} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}>
-                  <Row post={p} why={result.byMeaning.has(p.id) || (!!p.media && !!example)} />
-                </motion.li>
-              ))}
-            </AnimatePresence>
+            {result.posts.map((p) => (
+              <li key={p.id} className="grid animate-in grid-cols-[auto_minmax(0,1fr)] gap-x-3 px-4 py-3 fade-in duration-200">
+                <Row post={p} why={result.byMeaning.has(p.id) || (!!p.media && !!example)} />
+              </li>
+            ))}
             {result.posts.length === 0 && (
               <li className="px-4 py-10 text-center text-sm text-ink-2">
                 {result.noWords ? (mode === 'keyword' ? 'No sample post has all of those words. Try Meaning or Hybrid.' : 'Nothing in the sample is about that.') : 'Nothing in the sample matches those filters.'}
