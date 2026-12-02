@@ -11,6 +11,9 @@ describe('resolveEntry', () => {
   it('shows a visitor the landing page at / when it is on', () => {
     expect(resolveEntry(base, '/')).toEqual({ page: 'landing' });
   });
+  it('keeps a visitor on the landing page when a link goes to one of its sections', () => {
+    expect(resolveEntry(base, '/#compare')).toEqual({ page: 'landing' });
+  });
   it('shows a visitor the sign-in page at / when the landing page is off', () => {
     expect(resolveEntry({ ...base, landing: false }, '/')).toEqual({ page: 'login' });
   });
