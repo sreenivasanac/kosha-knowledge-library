@@ -1,6 +1,9 @@
 /** Small shared pieces: key hints, the modal shell, inline notices. */
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { AlertDialog, AlertDialogContent, AlertDialogTitle } from '@/components/ui/alert-dialog';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { cn } from '@/lib/utils';
 import { ApiError, keybindingsQuery, useIsDemo } from './api';
 import { PASSWORD_MIN_LENGTH } from './constants';
 import { formatKeys, resolveBindings, type Bindings } from './keymap';
@@ -43,31 +46,34 @@ export function Keys({ keys }: { keys: string }) {
 }
 
 /**
- * A native modal <dialog>: the browser gives the focus trap, Esc and the
- * backdrop. Closing it always clears the store's overlay.
+ * The modal shell over shadcn's Dialog (Base UI): focus trap, Esc, the backdrop
+ * and scroll lock come from it. Closing it always clears the store's overlay.
+ * `alert` makes it an alert dialog: for a confirmation, where a click outside must not dismiss.
  */
-export function Modal({ label, children, className = '' }: { label: string; children: ReactNode; className?: string }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current!;
-    if (!dialog.open) dialog.showModal();
-    // showModal focuses the first control (the Close button); the field or main button is what should have it.
-    dialog.querySelector<HTMLElement>('[data-autofocus]')?.focus();
-    return () => dialog.close();
-  }, []);
+export function Modal({ label, children, className, alert }: { label: string; children: ReactNode; className?: string; alert?: boolean }) {
+  const popup = useRef<HTMLDivElement>(null);
+  const [Root, Content, Title] = alert ? [AlertDialog, AlertDialogContent, AlertDialogTitle] : [Dialog, DialogContent, DialogTitle];
   return (
-    <dialog
-      ref={ref}
-      aria-label={label}
-      onCancel={(e) => {
-        e.preventDefault();
+    <Root
+      open
+      onOpenChange={(open, details) => {
+        if (open) return;
+        // This Esc is used up by the dialog: it must not also reach the page's key listener and close the drawer under it.
+        if (details.reason === 'escape-key') details.event.stopPropagation();
         closeOverlay();
       }}
-      onMouseDown={(e) => e.target === ref.current && closeOverlay()}
-      className={`mx-auto mt-[10vh] max-h-[80vh] w-[min(40rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-line bg-surface p-0 text-ink shadow-pop backdrop:bg-black/40 ${className}`}
     >
-      {children}
-    </dialog>
+      <Content
+        ref={popup}
+        // The field or main button is what should have the focus, not the Close button that comes first.
+        initialFocus={() => popup.current?.querySelector<HTMLElement>('[data-autofocus]') ?? true}
+        {...(alert ? {} : { showCloseButton: false })}
+        className={cn('top-[10vh] block max-h-[80vh] w-[min(40rem,calc(100vw-1.5rem))] max-w-none! translate-y-0 overflow-hidden border border-line bg-surface p-0 text-base text-ink shadow-pop ring-0', className)}
+      >
+        <Title className="sr-only">{label}</Title>
+        {children}
+      </Content>
+    </Root>
   );
 }
 

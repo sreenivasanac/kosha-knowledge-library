@@ -6,6 +6,7 @@ import { undo } from './actions';
 import { api, invalidateLibrary, useCapabilities, useLists, type Media } from './api';
 import { JEV_DEFAULT_THRESHOLD, JEV_EXAMPLE_QUESTION, MEDIA_TEXT_CAREFUL_USD } from './constants';
 import { usd } from './format';
+import { AlertDialogDescription } from '@/components/ui/alert-dialog';
 import { ACTIONS, type Area } from './keymap';
 import { currentSearch, goQuery, pathname, setSearch, withDefaults } from './nav';
 import { quoteValue } from './query';
@@ -33,7 +34,7 @@ function Help() {
   const bindings = useBindings();
   const areas = [...new Set(ACTIONS.map((a) => a.area))] as Area[];
   return (
-    <Modal label="Keyboard shortcuts" className="mt-[5vh]! max-h-[90vh]! w-[min(72rem,calc(100vw-1.5rem))]">
+    <Modal label="Keyboard shortcuts" className="top-[5vh] max-h-[90vh] w-[min(72rem,calc(100vw-1.5rem))]">
       <Frame title="Keyboard shortcuts">
         <div className="gap-x-8 sm:columns-2 lg:columns-3">
           {areas.map((area) => (
@@ -61,7 +62,7 @@ function Help() {
 function Confirm({ o }: { o: Extract<Overlay, { kind: 'confirm' }> }) {
   const [busy, setBusy] = useState(false);
   return (
-    <Modal label={o.title} className="w-[min(30rem,calc(100vw-1.5rem))]">
+    <Modal alert label={o.title} className="w-[min(30rem,calc(100vw-1.5rem))]">
       <Frame
         title={o.title}
         footer={
@@ -84,7 +85,7 @@ function Confirm({ o }: { o: Extract<Overlay, { kind: 'confirm' }> }) {
           </>
         }
       >
-        <p className="text-sm text-ink-2">{o.body}</p>
+        <AlertDialogDescription className="text-ink-2">{o.body}</AlertDialogDescription>
       </Frame>
     </Modal>
   );
@@ -417,7 +418,7 @@ function Lightbox({ media, index }: { media: Media[]; index: number }) {
   const m = media[at];
   const arrow = 'absolute top-1/2 grid h-10 w-10 -translate-y-1/2 place-items-center rounded-full bg-black/60 text-white hover:bg-black/80';
   return (
-    <Modal label={`Photo ${at + 1} of ${media.length}`} className="mt-[4vh]! max-h-[92vh]! w-fit! max-w-[96vw] border-0! bg-transparent! shadow-none!">
+    <Modal label={`Photo ${at + 1} of ${media.length}`} className="top-[4vh] max-h-[92vh] w-fit max-w-[96vw]! border-0 bg-transparent shadow-none">
       <div className="relative">
         <img src={m.url} alt={m.alt_text ?? ''} className="max-h-[92vh] max-w-[96vw] rounded-lg object-contain" />
         <button className="absolute right-2 top-2 grid h-9 w-9 place-items-center rounded-full bg-black/60 text-white hover:bg-black/80" aria-label="Close" onClick={closeOverlay}>
