@@ -4,6 +4,7 @@
  * module-level store so actions can run from anywhere, not only from hooks.
  */
 import { useSyncExternalStore } from 'react';
+import { toast as toastManager } from '@/components/ui/toast';
 import type { Item, Media } from './api';
 import { DEMO_UNAVAILABLE, STORAGE_KEYS, TOAST_MS } from './constants';
 import { currentSearch, hasDrawer } from './nav';
@@ -20,9 +21,8 @@ export type Overlay =
   | { kind: 'lightbox'; media: Media[]; index: number }
   | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void | Promise<void> };
 
+/** What a toast may carry besides its text: the batch its Undo button reverts, and the error style. */
 export interface Toast {
-  id: number;
-  text: string;
   undoBatch?: number;
   error?: boolean;
 }
@@ -38,7 +38,6 @@ interface State {
   /** Where a Shift+j/k run started. */
   anchorId: number | null;
   overlay: Overlay | null;
-  toasts: Toast[];
   undoStack: number[];
   sidebarOpen: boolean;
   mobileNav: boolean;
@@ -64,7 +63,6 @@ let state: State = {
   selection: new Set(),
   anchorId: null,
   overlay: null,
-  toasts: [],
   undoStack: [],
   sidebarOpen: stored(STORAGE_KEYS.sidebar) !== 'closed',
   mobileNav: false,
@@ -84,12 +82,12 @@ export const useStore = <T>(select: (s: State) => T): T => useSyncExternalStore(
 export const openOverlay = (overlay: Overlay) => setState({ overlay });
 export const closeOverlay = () => setState({ overlay: null });
 
-let toastId = 0;
+/** Shows a toast; `Toasts` (Overlays.tsx) draws what the shadcn toast manager holds. */
 export function toast(text: string, extra: Partial<Toast> = {}) {
-  const id = ++toastId;
   // One toast at a time keeps the Undo target unambiguous.
-  setState({ toasts: [{ id, text, ...extra }] });
-  setTimeout(() => setState({ toasts: getState().toasts.filter((t) => t.id !== id) }), TOAST_MS);
+  toastManager.close();
+  // An error interrupts a screen reader; anything else waits its turn.
+  toastManager.add({ title: text, timeout: TOAST_MS, type: extra.error ? 'error' : undefined, priority: extra.error ? 'high' : 'low', data: extra });
 }
 /** A refusal from the demo server is expected, so it is said plainly and not styled as an error. */
 export const isDemoRefusal = (error: unknown) => (error as { code?: string } | null)?.code === 'demo';

@@ -11,7 +11,8 @@ import { ACTIONS, type Area } from './keymap';
 import { currentSearch, goQuery, pathname, setSearch, withDefaults } from './nav';
 import { quoteValue } from './query';
 import { Palette } from './Palette';
-import { closeOverlay, toast, toastError, useStore, type Overlay } from './store';
+import { Toast, ToastAction, ToastContent, ToastPortal, ToastProvider, ToastTitle, ToastViewport, toast as toastManager, useToastManager } from '@/components/ui/toast';
+import { closeOverlay, toast, toastError, useStore, type Overlay, type Toast as ToastExtra } from './store';
 import { TagPicker } from './TagPicker';
 import { ErrorNote, Keys, Modal, Unavailable, useBindings, useHint } from './ui';
 
@@ -469,21 +470,35 @@ export function Overlays() {
   }
 }
 
-export function Toasts() {
-  const toasts = useStore((s) => s.toasts);
+/** The toast itself: Kosha's dark pill at the bottom centre, drawn with the shadcn (Base UI) toast parts. */
+function ToastList() {
+  const { toasts } = useToastManager();
   const hint = useHint();
-  return (
-    <div aria-live="polite" className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-2 max-sm:bottom-16">
-      {toasts.map((t) => (
-        <div key={t.id} role="status" className={`pointer-events-auto flex items-center gap-3 rounded-lg border bg-ink px-3 py-2 text-sm text-bg shadow-pop ${t.error ? 'border-danger' : 'border-transparent'}`}>
-          <span>{t.text}</span>
-          {t.undoBatch != null && (
-            <button className="font-semibold underline underline-offset-2" title={hint('Undo', 'undo')} onClick={() => void undo(t.undoBatch)}>
+  return toasts.map((t) => {
+    const undoBatch = (t.data as Partial<ToastExtra> | undefined)?.undoBatch;
+    return (
+      <Toast key={t.id} toast={t} className="right-auto left-1/2 w-max max-w-full -translate-x-1/2 rounded-lg border-transparent bg-ink text-bg shadow-pop data-[type=error]:border-danger">
+        <ToastContent className="px-3 py-2">
+          <ToastTitle className="font-normal" />
+          {undoBatch != null && (
+            <ToastAction render={<button type="button" />} className="text-sm font-semibold underline underline-offset-2" title={hint('Undo', 'undo')} onClick={() => void undo(undoBatch)}>
               Undo
-            </button>
+            </ToastAction>
           )}
-        </div>
-      ))}
-    </div>
+        </ToastContent>
+      </Toast>
+    );
+  });
+}
+
+export function Toasts() {
+  return (
+    <ToastProvider toastManager={toastManager}>
+      <ToastPortal>
+        <ToastViewport className="max-w-lg max-sm:bottom-16 sm:inset-x-4 sm:mx-auto sm:w-auto">
+          <ToastList />
+        </ToastViewport>
+      </ToastPortal>
+    </ToastProvider>
   );
 }
