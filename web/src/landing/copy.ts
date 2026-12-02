@@ -49,7 +49,7 @@ export const PILLARS = [
     title: 'Built for an agent to operate',
     lead: 'One MCP tool takes a pipeline, the way a shell takes a pipe. The work happens on the server; the agent reads counts and the few fields it asks for.',
     points: [
-      'Search, judge, group, count and tag in one call. Sorting 8,000 bookmarks costs an agent a few thousand tokens, not millions.',
+      'Search, judge, group, count and tag in one call. The agent never has to read your whole library to work on it.',
       'Writes are guarded: up to 25 items apply at once, larger ones return a sample and wait for a confirmation, and every batch can be undone.',
       'Claude Code connects with one command. Any other MCP client works the same way.',
     ],
@@ -84,8 +84,8 @@ export const OWNERSHIP = {
 
 /**
  * Kosha beside the four products people compare it with. Taken from each
- * product's public pages on 2 December 2026; a cell says "no" only where
- * their own pages say so or show no such feature.
+ * product's public pages on 2 December 2026; "Not listed" means their
+ * pages do not mention it, not that it is missing.
  */
 export const COMPARE = {
   title: 'How it compares',
@@ -93,13 +93,13 @@ export const COMPARE = {
   columns: [APP_NAME, 'Karakeep', 'Raindrop', 'Dewey', 'Tweetsmash'],
   rows: [
     ['Made for', 'X bookmarks and LinkedIn saves', 'Links, notes, images, PDFs', 'Web bookmarks', 'Bookmarks from nine social sites', 'X bookmarks'],
-    ['Self-hosted, open source', 'Yes (MIT)', 'Yes (AGPL)', 'Apps open source; service hosted', 'No', 'No'],
-    ['Price', 'Free; you pay your own AI calls', 'Free self-hosted; paid cloud', 'Free plan; paid Pro', 'Paid', 'Paid; free plan'],
-    ['Search by meaning', 'Yes, mixed with keyword', 'Yes', 'Full-text (Pro)', 'Keyword', 'AI chat'],
-    ['Tags that nest', 'Yes, any depth', 'Flat tags, lists', 'Nested collections', 'Folders', 'Labels'],
-    ['Organising done for you', 'Agent-run, you approve', 'AI tags each bookmark', 'AI suggestions', 'AI sorting', 'AI labels'],
-    ['Text from pictures and video', 'Yes', 'Pictures (OCR)', 'No', 'No', 'No'],
-    ['MCP server for agents', 'Yes, pipeline tool', 'Yes', 'Yes', 'No', 'No'],
-    ['Mobile apps, browser extensions', 'Chrome extension only', 'iOS, Android, three browsers', 'All platforms', 'Extensions', 'Extension'],
+    ['Self-hosted, open source', 'Yes (MIT)', 'Yes (AGPL)', 'Hosted; apps are open source', 'Hosted', 'Hosted'],
+    ['Price', 'Free; you pay your own AI calls', 'Free self-hosted; paid cloud', 'Free; paid Pro', 'Free basic plan; from $7.50 a month', 'Free import; from $7 a month'],
+    ['Search', 'Qualifiers, keyword and meaning together, plus yes/no checks', 'Keyword, hybrid and meaning', 'Keyword; full text on Pro', 'Keyword', 'Full text, AI chat'],
+    ['Structure', 'A tag tree of any depth', 'Tags and nested lists', 'Nested collections, tags', 'Folders, tags', 'Labels, folders'],
+    ['Organising done for you', 'An agent builds the tree and files posts; you approve new tags', 'AI tags each bookmark as it is saved', 'AI assistant', 'Bulk AI tagging from your keywords, shown before it applies', 'AI topics and smart recipes'],
+    ['Text from pictures and video', 'Descriptions, transcripts and video summaries', 'Text in images (OCR)', 'YouTube transcripts on Pro', 'Not listed', 'Not listed'],
+    ['MCP server for agents', 'Yes: one tool that runs pipelines', 'Yes, with a CLI', 'Yes', 'Not listed', 'Yes, on the yearly plan'],
+    ['Apps', 'Chrome extension; the web app works on a phone', 'iOS, Android, three browsers', 'Every platform', 'Browser extension', 'Chrome extension'],
   ],
 };

@@ -140,6 +140,15 @@
   --font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
 }
 
+/* A border with no colour of its own is a hairline, not the text colour (the shadcn components rely on this). */
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--line);
+  }
+}
+
 html {
   color-scheme: light dark;
   background: var(--bg);
