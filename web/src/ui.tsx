@@ -1,8 +1,10 @@
 /** Small shared pieces: key hints, the modal shell, inline notices. */
 import { useQuery } from '@tanstack/react-query';
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertDialog, AlertDialogContent, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { Field, FieldContent, FieldDescription, FieldLabel } from '@/components/ui/field';
+import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { ApiError, keybindingsQuery, useIsDemo } from './api';
 import { PASSWORD_MIN_LENGTH } from './constants';
@@ -121,15 +123,17 @@ export function Card({ title, children, id }: { title: string; children: ReactNo
   );
 }
 
+/** A setting that is on or off: the shadcn switch, with its label and a line of help beside it. */
 export function Toggle({ label, help, checked, onChange, disabled }: { label: string; help: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
+  const id = useId();
   return (
-    <label className="flex items-start gap-3">
-      <input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} className="mt-1 h-4 w-4 accent-(--primary)" />
-      <span>
-        <span className="block text-sm font-medium">{label}</span>
-        <span className="block text-sm text-ink-2">{help}</span>
-      </span>
-    </label>
+    <Field orientation="horizontal" data-disabled={disabled || undefined} className="gap-3">
+      <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={(v) => onChange(v)} aria-describedby={`${id}-help`} className="mt-0.5" />
+      <FieldContent className="gap-0">
+        <FieldLabel htmlFor={id}>{label}</FieldLabel>
+        <FieldDescription id={`${id}-help`}>{help}</FieldDescription>
+      </FieldContent>
+    </Field>
   );
 }
 

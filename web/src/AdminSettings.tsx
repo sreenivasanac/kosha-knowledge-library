@@ -3,6 +3,7 @@
  * setup guide reuses the key, storage and import panels.
  */
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Checkbox } from '@/components/ui/checkbox';
 import { useSearch } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { api, invalidateLibrary, meQuery, setMe, useCapabilities, useIsDemo, type Me, type PublicConfig } from './api';
@@ -137,7 +138,7 @@ function NewUserForm({ done }: { done: () => void }) {
       </div>
       <NewPasswordField label="Their first password" name="user-password" value={password} onChange={setPassword} />
       <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" className="h-4 w-4 accent-(--primary)" checked={role === 'admin'} onChange={(e) => setRole(e.target.checked ? 'admin' : 'user')} />
+        <Checkbox checked={role === 'admin'} onCheckedChange={(checked) => setRole(checked ? 'admin' : 'user')} />
         Admin: can manage accounts, keys and storage
       </label>
       <button className="btn btn-primary" disabled={create.busy}>
@@ -557,7 +558,7 @@ function StorageForm({ stored, withMigrate }: { stored: StorageConfig; withMigra
           </label>
           {text('public_base_url', 'Public address of the bucket (optional)', 'https://media.example.com')}
           <label className="flex items-center gap-2 text-sm sm:col-span-2">
-            <input type="checkbox" className="h-4 w-4 accent-(--primary)" checked={!!s3.path_style} onChange={(e) => setS3({ ...s3, path_style: e.target.checked })} />
+            <Checkbox checked={!!s3.path_style} onCheckedChange={(checked) => setS3({ ...s3, path_style: checked })} />
             Path-style addresses (needed by MinIO and some other providers)
           </label>
         </div>

@@ -167,6 +167,10 @@ button:disabled {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
+/* The shadcn components add a ring of their own on focus; the outline above stays the only one. */
+[data-slot]:focus-visible {
+  --tw-ring-shadow: 0 0 #0000;
+}
 ::selection {
   background: var(--accent);
 }
