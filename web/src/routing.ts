@@ -24,7 +24,7 @@ export function resolveEntry(state: EntryState, href: string): Entry {
   const home = path === '/' || path === '';
   if (home && state.landing) return { page: 'landing' };
   // A deep link is kept, so signing in lands on the page that was asked for.
-  return home ? { page: 'login' } : { page: 'login', next: href };
+  return href === path && home ? { page: 'login' } : { page: 'login', next: href };
 }
 
 const PUBLIC_PAGES = ['/login', '/setup', '/signup', '/reset'];
