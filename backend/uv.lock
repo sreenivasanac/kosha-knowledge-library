@@ -289,7 +289,7 @@ wheels = [
 [[package]]
 name = "constella"
 version = "0.2.0"
-source = { git = "https://github.com/sreenivasanac/constella?rev=library-v2#31c02d35389c93da3dda7bc941426ebef039d15f" }
+source = { git = "https://github.com/sreenivasanac/constella?rev=library-v2#45070a3f25ade421aa877ff9efeceef2cde01d1d" }
 dependencies = [
     { name = "httpx" },
     { name = "numpy" },

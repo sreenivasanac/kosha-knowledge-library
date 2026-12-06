@@ -150,8 +150,8 @@ class Settings(BaseSettings):
     kosha_x_user_id: str = ""
     # Voyage embeddings (semantic search). Without it search is keyword-only.
     voyage_api_key: str = ""
-    # TypeSafe Jev (the `jev` and `score_labels` pipeline stages).
-    typesafe_api_key: str = ""
+    # Fastino GLiDE, the decision model behind the `jev` and `score_labels` pipeline stages.
+    fastino_api_key: str = ""
     # OpenAI (Ask, LLM summaries, media text). Other LiteLLM providers read their own environment variables.
     openai_api_key: str = ""
     # A separate speech-to-text provider (optional): key, provider and model name.

@@ -39,7 +39,7 @@ const FAQ: { q: string; a: string }[] = [
   { q: 'Where is my data?', a: 'On the server you run: posts in a Postgres database, images and videos in a folder on its disk or in an S3-compatible bucket you choose.' },
   { q: 'Can I get it out?', a: 'Yes, at any time. Export everything, or the result of any search, as CSV, bookmarks HTML or JSON. It is also your database: nothing stops you reading it directly.' },
   { q: 'What does the AI cost?', a: 'Kosha itself is free. You bring your own keys and pay the providers directly, and every call is recorded in a spend ledger with a monthly cap you set. Describing and transcribing a library of 6,500 pictures and videos cost $2.30.' },
-  { q: 'Does it work without AI keys?', a: 'Yes. Capture, keyword search, tags, lists and every keyboard shortcut work with no key. A Voyage key adds search by meaning, a TypeSafe key adds yes/no checks and automatic labelling, and an OpenAI key adds Ask and text from pictures and video.' },
+  { q: 'Does it work without AI keys?', a: 'Yes. Capture, keyword search, tags, lists and every keyboard shortcut work with no key. A Voyage key adds search by meaning, a Fastino key adds yes/no checks and automatic labelling, and an OpenAI key adds Ask and text from pictures and video.' },
   { q: 'Does it work with Claude Code and other agents?', a: 'Yes. Kosha serves an MCP endpoint over HTTP with a bearer token. Claude Code connects with one command; any other MCP client works the same way.' },
   { q: 'Is there a hosted version?', a: 'No. Kosha is self-host only. It is free and there is nothing to subscribe to.' },
 ];

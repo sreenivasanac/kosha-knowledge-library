@@ -38,7 +38,7 @@ Read from the repo-root `.env` (never committed, never logged).
 | `KOSHA_DEV` | `true` serves `/api/docs` and `/api/openapi.json` without signing in. Default `false`. |
 | `KOSHA_X_ACCESS_TOKEN`, `KOSHA_X_USER_ID` | Optional, for the official X API sync |
 | `VOYAGE_API_KEY` | Embeddings for semantic search. Without it search is keyword-only. |
-| `TYPESAFE_API_KEY` | TypeSafe Jev, for the `jev` and `score_labels` pipeline stages and `POST /api/jev/check` |
+| `FASTINO_API_KEY` | Fastino GLiDE, the decision model for the `jev` and `score_labels` pipeline stages and `POST /api/jev/check` |
 | `OPENAI_API_KEY` | Ask, image descriptions and transcripts (`kosha/llm.py`, through LiteLLM). Without it those routes answer 503. |
 | `KOSHA_TRANSCRIPTION_API_KEY`, `KOSHA_TRANSCRIPTION_PROVIDER`, `KOSHA_TRANSCRIPTION_MODEL` | Optional: a separate speech-to-text provider's key, its name and model |
 | `KOSHA_LANDING` | `true`: signed-out visitors get the landing page (`public-config.landing`). Default `false`; an admin can also switch it in the app. |
@@ -145,17 +145,17 @@ Every `/api/admin/*` route needs an admin's session cookie. A bearer token gets 
 | `POST /api/admin/invites` `{expires_days?}` | `{id, url, token, expires_at}`: a single-use link to `/signup?invite=…`; the token is shown this once |
 | `GET /api/admin/invites`, `DELETE /api/admin/invites/{id}`, `DELETE /api/admin/invites` | `[{id, created_at, expires_at, used_at, used_by, state: "open" \| "used" \| "expired"}]`; revoke one; revoke every unused one |
 | `GET/PATCH /api/admin/instance` | `{signups, landing, caps}`. `caps` is the most a normal user may set each spending cap to (`jev_monthly_budget_usd`, `llm_monthly_cap_usd`, `voyage_monthly_cap_usd`, `x_api_monthly_cap_usd`, `jev_run_budget_usd`, `jev_run_max_budget_usd`). |
-| `GET /api/admin/keys` | `[{name, set, source: "env" \| "db" \| null, last4}]` for `voyage`, `typesafe`, `openai`, `transcription` (which also has `provider`, `model`). A key is never returned. |
+| `GET /api/admin/keys` | `[{name, set, source: "env" \| "db" \| null, last4}]` for `voyage`, `fastino`, `openai`, `transcription` (which also has `provider`, `model`). A key is never returned. |
 | `PUT /api/admin/keys` `{name, value, provider?, model?}` | Save a key, encrypted with a key derived from `KOSHA_SECRET_KEY`. It wins over the environment's. |
 | `DELETE /api/admin/keys?name=…` (or `/api/admin/keys/{name}`) | Forget the saved key; the environment's applies again |
-| `POST /api/admin/keys/test` `{name}` | `{ok, message}` after one tiny call (OpenAI: the model list, free; Voyage: one word; TypeSafe: one question) |
+| `POST /api/admin/keys/test` `{name}` | `{ok, message}` after one tiny call (OpenAI: the model list, free; Voyage: one word; Fastino: one question) |
 
 - Spend and caps are per user. Paid calls run on the instance's keys, so a normal user's caps are held at or under
   the instance's `caps` whatever they set; an admin's own caps are theirs to set. The defaults let each user spend
   what a default install could ($5 a month each on Jev, LLM calls and Voyage).
 - The server's X API credentials are one X account, the admin's: the official X sync runs for admins only.
   Other users capture with the extension.
-- Code that needs a key calls `kosha.keys.get_key("voyage" | "typesafe" | "openai" | "transcription")`.
+- Code that needs a key calls `kosha.keys.get_key("voyage" | "fastino" | "openai" | "transcription")`.
 
 ### Demo mode
 
@@ -259,7 +259,7 @@ real library are in `../docs/experiments/pipeline_smoke_2026-11-21.md`.
   `spend_ledger` as a provisional row (`meta.provisional`), then corrected to the real cost after the call, or removed
   when the call failed and nothing was billed. The LLM layer does the same against `llm_monthly_cap_usd`, holding
   $0.05 for a chat completion (`COMPLETION_RESERVE_USD`) and the per-minute price for a transcription.
-- A `jev` or `score_labels` stage on a server without a TypeSafe key answers 503 `{detail: {message, position}}`.
+- A `jev` or `score_labels` stage on a server without a Fastino key answers 503 `{detail: {message, position}}`.
 - `q` is at most 4,000 characters. The Jev spend token is bound to the pipeline, the number of new questions and the
   estimate; the promote token to the exact tags and (item, tag) pairs; `save view` onto an existing name with another
   filter answers with a preview and a confirm token.

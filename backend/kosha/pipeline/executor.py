@@ -512,7 +512,7 @@ def _ask(ctx: Ctx, stage: Stage, pairs: list, operation: str) -> list | None:
     when the call stopped to ask for a confirm token (nothing spent)."""
     try:
         est = jev.estimate(ctx.session, ctx.user_id, pairs)
-    except jev.cj.JevError as exc:  # no TypeSafe key on this server: nothing was asked
+    except jev.cj.JevError as exc:  # no Fastino key on this server: nothing was asked
         raise ServiceUnavailable(f"{stage.name}: Jev is not available on this server ({exc})", stage.pos) from None
     if est.to_ask > jev.JEV_CONFIRM_ITEMS:
         # Bound to the pipeline, to how many questions are new and to the estimate shown:

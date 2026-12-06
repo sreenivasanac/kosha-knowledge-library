@@ -633,7 +633,7 @@ def test_jev_reserves_its_estimate_while_the_call_runs(session, user, lib, fake,
 
     monkeypatch.setattr(fake, "ask", slow)
     monkeypatch.setitem(DEFAULT_SETTINGS, "jev_monthly_budget_usd", 0.0061)  # room for one such call, not two
-    monkeypatch.setattr(jev.cj, "estimate", lambda pairs, layout: Spend(usd=0.001 * len(pairs)))
+    monkeypatch.setattr(jev.cj, "estimate", lambda pairs, layout, provider=None: Spend(usd=0.001 * len(pairs)))
     assert q(session, user, 'where from:bob | jev "Is this about robots?"')["n"] == N_ROBOT
     assert seen == [pytest.approx(0.006)]
     row = session.scalars(select(SpendLedger).where(SpendLedger.provider == "jev")).one()

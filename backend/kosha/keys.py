@@ -2,7 +2,7 @@
 
 A key comes from the admin's settings page (stored in `instance_settings`,
 encrypted with a key derived from KOSHA_SECRET_KEY) or, failing that, from the
-environment. Use `get_key("voyage" | "typesafe" | "openai" | "transcription")`;
+environment. Use `get_key("voyage" | "fastino" | "openai" | "transcription")`;
 never read `get_settings().<x>_api_key` directly. Other secrets stored in
 `instance_settings` (the S3 secret) use `encrypt` / `decrypt`. Key values are never
 returned by the API and must not be logged.
@@ -25,7 +25,7 @@ from kosha.models import InstanceSetting
 log = logging.getLogger(__name__)
 
 # name -> the Settings field that holds the environment's value
-KEY_ENV = {"voyage": "voyage_api_key", "typesafe": "typesafe_api_key", "openai": "openai_api_key",
+KEY_ENV = {"voyage": "voyage_api_key", "fastino": "fastino_api_key", "openai": "openai_api_key",
            "transcription": "kosha_transcription_api_key"}
 KEY_NAMES = tuple(KEY_ENV)
 ROW_PREFIX = "key:"  # instance_settings.key of a stored key
@@ -151,10 +151,10 @@ def check_key(name: str) -> tuple[bool, str]:
 
             response = httpx.post(VOYAGE_URL, headers={"Authorization": f"Bearer {key}"}, timeout=TEST_TIMEOUT_S,
                                   json={"input": ["ping"], "model": QUERY_MODEL, "input_type": "query"})
-        elif name == "typesafe":
+        elif name == "fastino":
             from constella import jev as cj
 
-            cj.Jev(api_key=key).ask([(cj.Question("Is this a test?"), "0", "This is a connection test.")])
+            cj.Jev(provider="fastino", api_key=key).ask([(cj.Question("Is this a test?"), "0", "This is a connection test.")])
             return True, "The key works"
         else:
             provider = "openai" if name == "openai" else (key_options(name)["provider"] or "")

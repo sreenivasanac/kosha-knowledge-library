@@ -50,7 +50,7 @@ def query(body: QueryIn, user: User = Depends(current_user), session: Session = 
     An error is a 422 with `{detail: {message, position}}`."""
     try:
         return run_query(session, user.id, body.q, body.confirm, body.run)
-    except ServiceUnavailable as exc:  # e.g. a `jev` stage on a server without a TypeSafe key
+    except ServiceUnavailable as exc:  # e.g. a `jev` stage on a server without a Fastino key
         session.rollback()
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, exc.as_dict()) from None
     except QueryError as exc:
