@@ -98,7 +98,7 @@ You need Postgres 17 with the `vector` (pgvector), `pg_trgm` and `ltree` extensi
    | `KOSHA_COOKIE_SECURE` | Set `false` when you use plain http on your own machine |
    | `KOSHA_MEDIA_DIR` | Optional. Where media is stored on disk |
    | `VOYAGE_API_KEY` | Optional. Embeddings for semantic search; without it search is keyword-only |
-   | `TYPESAFE_API_KEY` | Optional. The Jev yes/no classifier used by pipelines |
+   | `FASTINO_API_KEY` | Optional. Fastino GLiDE, the yes/no decision model behind the pipelines' `jev` and `score_labels` stages |
    | `OPENAI_API_KEY` | Optional. Ask, image descriptions, and transcripts when no DeepInfra key is set |
    | `DEEPINFRA_API_KEY` | Optional. Transcripts with Whisper large-v3-turbo |
    | `GEMINI_API_KEY` | Optional. Summaries of videos whose speech is not English |

@@ -1,9 +1,13 @@
-"""TypeSafe Jev for Kosha: what an item's question reads, the answer cache, the
-estimate before spending, the budgets and the ledger rows.
+"""Yes/no and score decisions for Kosha: what an item's question reads, the answer
+cache, the estimate before spending, the budgets and the ledger rows. The stages
+and settings keep the name "jev" (TypeSafe's model, which Kosha used first); the
+model that answers is `DECIDER`.
 
 The client, the request packing and the price constants are Constella's
-(`constella.jev`). Measured facts this module is built on
-(constella/agentic_development_docs/measurements_2026-11-21_jev.md):
+(`constella.jev`, which serves several decision APIs). Fastino GLiDE was chosen
+on 2026-12-05: on 100 Kosha bookmarks at the 0.8 cut it was 89% precise and placed
+90% of items, against TypeSafe Jev's 75% and 78%. Measured facts this module is
+built on (constella/agentic_development_docs/measurements_2026-11-21_jev.md):
 
 - A rule-built summary loses up to 21 of 33 true "yes" answers; the first
   2,000 characters of the text agree with the full text 99 to 100%. So Jev
@@ -33,8 +37,9 @@ JEV_TEXT_CHARS = 2000  # about 500 tokens; longer adds nothing (measured)
 JEV_MIN_CHARS = 20  # less text than this cannot be judged: the item is skipped and counted
 JEV_LAYOUT = "question"  # the question is the state, many items per request (about 2.5x cheaper than one request per item)
 JEV_CONFIRM_ITEMS = 2000  # asking about more new items than this needs a confirm token first
-DEFAULT_THRESHOLD = 0.8  # labels accepted at 0.8 were about 97% correct (Constella v4, measured)
-PROVIDER = "jev"
+DEFAULT_THRESHOLD = 0.8  # Fastino GLiDE at 0.8: 89% of labels correct on 100 bookmarks (2026-12-05)
+DECIDER = "fastino"  # Constella's provider name; also the key name in kosha.keys
+PROVIDER = "jev"  # the spend ledger's provider, kept so the monthly budget counts across the change
 INSERT_CHUNK = 5000  # rows per INSERT, to stay under the driver's parameter limit
 # The four-level usefulness score (SEARCH_DESIGN.md D.4), low to high.
 USEFULNESS_LEVELS = (
@@ -73,8 +78,8 @@ class BudgetError(RuntimeError):
 
 
 def get_client():
-    """The Jev client. Tests replace this with a fake that has `.model` and `.ask(pairs, by)`."""
-    return cj.Jev(api_key=get_key("typesafe"))
+    """The decision client. Tests replace this with a fake that has `.model` and `.ask(pairs, by)`."""
+    return cj.Jev(provider=DECIDER, api_key=get_key(DECIDER))
 
 
 def item_texts(session: Session, user_id: int, ids: list[int]) -> dict[int, str]:
@@ -144,8 +149,8 @@ def estimate(session: Session, user_id: int, pairs: list) -> Estimate:
     keys = [cj.cache_key(q, item_id, text, model) for q, item_id, text in pairs]
     known = _cache(session, user_id, pairs, model).get_many(list(dict.fromkeys(keys)))
     todo = list({k: p for k, p in zip(keys, pairs) if k not in known}.values())
-    return Estimate(len(pairs), len(todo), cj.estimate(todo, JEV_LAYOUT).usd if todo else 0.0,
-                    cj.estimate(pairs, JEV_LAYOUT).usd if pairs else 0.0)
+    return Estimate(len(pairs), len(todo), cj.estimate(todo, JEV_LAYOUT, DECIDER).usd if todo else 0.0,
+                    cj.estimate(pairs, JEV_LAYOUT, DECIDER).usd if pairs else 0.0)
 
 
 def month_spend(session: Session, user_id: int) -> float:
@@ -205,7 +210,7 @@ def ask(session: Session, user_id: int, pairs: list, operation: str, run: LabelR
     the part that was billed."""
     client = get_client()
     cache = _cache(session, user_id, pairs, client.model)
-    uncached_usd = cj.estimate(pairs, JEV_LAYOUT).usd if pairs else 0.0
+    uncached_usd = cj.estimate(pairs, JEV_LAYOUT, DECIDER).usd if pairs else 0.0
     if estimate_usd is None:
         estimate_usd = estimate(session, user_id, pairs).usd
     lock_spend(session, user_id)

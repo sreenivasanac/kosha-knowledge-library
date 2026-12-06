@@ -56,7 +56,7 @@ KOSHA_COOKIE_SECURE=true
 KOSHA_DEMO=true
 KOSHA_DEMO_EMAIL=demo@example.com
 KOSHA_DEMO_PASSWORD=<any password; it is shown on the sign-in page>
-# No VOYAGE_API_KEY, TYPESAFE_API_KEY or OPENAI_API_KEY, and no KOSHA_ADMIN_* or KOSHA_API_TOKEN.
+# No VOYAGE_API_KEY, FASTINO_API_KEY or OPENAI_API_KEY, and no KOSHA_ADMIN_* or KOSHA_API_TOKEN.
 ```
 
 ```sh

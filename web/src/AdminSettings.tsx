@@ -367,7 +367,7 @@ interface ApiKey {
 /** The four keys the server knows, in the order shown, with what each one turns on. */
 const KEY_INFO: { name: string; label: string; unlocks: string }[] = [
   { name: 'voyage', label: 'Voyage', unlocks: 'Search by meaning, not only by the words in a post.' },
-  { name: 'typesafe', label: 'TypeSafe Jev', unlocks: 'Yes/no checks over many posts, and automatic labelling.' },
+  { name: 'fastino', label: 'Fastino GLiDE', unlocks: 'Yes/no checks over many posts, and automatic labelling.' },
   { name: 'openai', label: 'OpenAI or another LLM', unlocks: 'Ask, summaries and image descriptions.' },
   { name: 'transcription', label: 'Transcription provider', unlocks: 'Transcripts of video and audio.' },
 ];

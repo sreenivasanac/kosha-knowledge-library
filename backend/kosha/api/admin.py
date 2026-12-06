@@ -217,7 +217,7 @@ def _key_name(name: str) -> str:
 
 @router.get("/keys")
 def list_keys() -> list[dict]:
-    """`[{name, set, source, last4}]` for voyage, typesafe, openai and
+    """`[{name, set, source, last4}]` for voyage, fastino, openai and
     transcription (which also has `provider` and `model`). `source` is `db`
     (saved here; wins) or `env`. The key itself is never returned."""
     return [keys.status(name) for name in keys.KEY_NAMES]
