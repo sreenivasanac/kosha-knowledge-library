@@ -117,8 +117,8 @@ def with_samples(bundle: dict) -> dict:
     for row in active["filed"]:
         by_item[row["item_id"]].append(row)
     placed = sorted(i for i, rows in by_item.items() if siblings[rows[0]["category"]])
-    unsorted = set(placed[EVERY_UNSORTED - 1::EVERY_UNSORTED])
-    unplaced = set(sorted(unsorted)[:UNPLACED_TARGET])
+    unsorted = placed[EVERY_UNSORTED - 1::EVERY_UNSORTED]
+    unplaced = unsorted[:UNPLACED_TARGET]
     moved = [i for i in placed if i not in unsorted][EVERY_MOVED - 1::EVERY_MOVED]
     home = {i: by_item[i][0]["category"] for i in placed}
     active["evaluated"] = [{"item_id": i["id"], "near_misses": [[s, p] for s, p in zip(_nearest(home[i["id"]], filled, parent), NEAR_MISS_PROBS)]
@@ -137,9 +137,9 @@ def with_samples(bundle: dict) -> dict:
                       # A post moved onto its own second category keeps one of the two.
                       if not (f["item_id"] in moved and f["role"] == "secondary" and siblings[home[f["item_id"]]][0] == f["category"])]
     trial["filed"] += [{"item_id": i, "category": home[i], "role": "primary", "source": "classifier", "confidence": 0.83 if n % 3 == 0 else 0.93}
-                       for n, i in enumerate(sorted(unsorted))]
+                       for n, i in enumerate(unsorted)]
     bundle["organization"]["runs"] = [active, trial]
-    bundle["organization"]["questions"] = _questions(active, names, siblings, home, sorted(unsorted), saved)
+    bundle["organization"]["questions"] = _questions(active, names, siblings, home, unsorted, saved)
     return bundle
 
 
