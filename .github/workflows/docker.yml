@@ -1,0 +1,45 @@
+# The app image (backend/Dockerfile) for Intel/AMD and ARM, at ghcr.io/<owner>/<repository>.
+#   pull request  builds both, publishes nothing
+#   main          `edge`
+#   tag v1.2.3    `1.2.3`, `1.2` and `latest`, which docker-compose.yml pulls
+name: Docker image
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image:
+    # Docker's own workflow: each platform on its own kind of machine (no emulation), then one image for both.
+    uses: docker/github-builder/.github/workflows/build.yml@v1
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # sign the image and the build cache
+    with:
+      output: image
+      push: ${{ github.event_name != 'pull_request' }}
+      file: backend/Dockerfile
+      platforms: linux/amd64,linux/arm64
+      cache: true
+      set-meta-labels: true # org.opencontainers.image.source links the package to this repository
+      meta-images: ghcr.io/${{ github.repository }}
+      meta-tags: |
+        type=edge,branch=main
+        type=semver,pattern={{version}}
+        type=semver,pattern={{major}}.{{minor}}
+        type=ref,event=pr
+    secrets:
+      registry-auths: |
+        - registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
