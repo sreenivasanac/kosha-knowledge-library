@@ -1,11 +1,15 @@
 """Filters compiled to SQL, ranking, snapshots, suggest and the search routes,
 on a small seeded library."""
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from kosha.config import EMBEDDING_DIM
+from kosha.db import SessionLocal
+from kosha.db import engine as database
 from kosha import taxonomy_service as taxonomy
 from kosha.models import (
     Collection,
@@ -17,6 +21,7 @@ from kosha.models import (
     ItemMedia,
     ItemRelation,
     ResultSet,
+    SearchHistory,
 )
 from kosha.search import engine
 from kosha.search.embeddings import DOC_MODEL
@@ -313,6 +318,39 @@ def test_items_route_errors_and_legacy_filters(client, library):
     assert client.get("/api/items", params={"q": "is:archived"}).json()["total"] == 1
     assert client.get("/api/items").json()["mode"] is None  # no q: the plain list, as before
     assert client.get("/api/search/recent").json() == ["is:archived", "from:bob"]
+
+
+def test_two_identical_searches_at_once(user):
+    """The second waits for the first and then only moves the time on: no
+    unique-key error, and one row."""
+    started = datetime.now(UTC)
+    pids = []
+
+    def second() -> datetime:
+        with SessionLocal() as b:
+            pids.append(b.scalar(select(func.pg_backend_pid())))
+            b.execute(text("SET LOCAL lock_timeout = '10s'"))  # an error here, never a hang
+            asked = datetime.now(UTC)
+            engine.record_search(b, user.id, "from:bob")
+            b.commit()
+            return asked
+
+    def waiting(watch) -> bool:
+        return bool(pids) and watch.scalar(text("SELECT wait_event_type FROM pg_stat_activity WHERE pid = :pid"), {"pid": pids[0]}) == "Lock"
+
+    with ThreadPoolExecutor(1) as pool, SessionLocal() as a, database.connect().execution_options(isolation_level="AUTOCOMMIT") as watch:
+        engine.record_search(a, user.id, "from:bob")
+        a.flush()  # the first search has its row, not committed yet
+        other = pool.submit(second)
+        deadline = time.monotonic() + 5
+        while not waiting(watch) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        blocked = waiting(watch)
+        a.commit()
+        asked = other.result(timeout=15)
+        assert blocked  # the two did overlap
+        [(query, created_at)] = watch.execute(select(SearchHistory.query, SearchHistory.created_at)).all()
+    assert query == "from:bob" and started < asked <= created_at
 
 
 def test_suggest(session, user, client, library):

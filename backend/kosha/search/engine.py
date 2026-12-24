@@ -14,6 +14,7 @@ from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import ColumnElement, and_, case, delete, func, literal, literal_column, or_, select, text, true
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, aliased
 
 from kosha.config import get_settings
@@ -314,12 +315,11 @@ def _pinned(session: Session, user_id: int, snapshot_id: int | None, now: dateti
 
 
 def record_search(session: Session, user_id: int, text: str) -> None:
-    """Move the query to the top of the recent searches."""
-    row = session.scalar(select(SearchHistory).where(SearchHistory.user_id == user_id, SearchHistory.query == text))
-    if row is None:
-        session.add(SearchHistory(user_id=user_id, query=text))
-    else:
-        row.created_at = datetime.now(UTC)
+    """Move the query to the top of the recent searches. One statement, so the
+    same search sent twice at once cannot break the unique key."""
+    upsert = insert(SearchHistory).values(user_id=user_id, query=text, created_at=datetime.now(UTC))
+    session.execute(upsert.on_conflict_do_update(
+        index_elements=["user_id", "query"], set_={"created_at": upsert.excluded.created_at}))
 
 
 def search(session: Session, user_id: int, q: str, *, mode: str | None = None, sort: str | None = None,
