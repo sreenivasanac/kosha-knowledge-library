@@ -3,7 +3,7 @@ at the database's own constraints."""
 import uuid
 
 import pytest
-from hypothesis import HealthCheck, given
+from hypothesis import HealthCheck, example, given
 from hypothesis import settings as hyp
 from hypothesis import strategies as st
 from sqlalchemy import func, insert, select, text, update
@@ -704,6 +704,71 @@ def test_limits_and_rulings_hold_whatever_the_order(client, session, user, items
             assert len(rows) <= 2 and sum(r.role == "primary" for r in rows) == (1 if rows else 0)
             assert {s for s, d in rulings.items() if d == "pinned"} == {s for s, source in held.items() if source == "human"}
             assert not held.keys() & {s for s, d in rulings.items() if d == "rejected"}
+
+
+writes = st.tuples(st.sampled_from(["agent", "pin", "reject"]), st.sets(st.integers(0, 3), min_size=1, max_size=3), st.sampled_from("XYZ"), st.booleans())
+undoable = writes | st.tuples(st.sampled_from(["review", "except"]), st.sets(st.integers(0, 3), min_size=1, max_size=3), st.just("X"), st.just(True))
+
+
+@hyp(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(st.lists(writes, max_size=3), undoable, st.lists(writes, min_size=1, max_size=4))
+# A trial's change and then the library's own, about the same posts, and the other way round.
+@example([], ("review", {0}, "X", True), [("agent", {0}, "Y", False)])
+@example([], ("agent", {0}, "Y", False), [("agent", {0}, "Z", True)])
+def test_undo_changes_nothing_its_write_did_not_touch(client, session, user, items, earlier, first, later):
+    """Whatever was filed before and after it, in the library or in a trial."""
+    if "X" not in tree(client):
+        for name in "XYZ":
+            category(client, name)
+        runs.start(session, user.id, "try", "embedding")
+    session.execute(text("DELETE FROM human_decisions")), session.execute(text("DELETE FROM item_categories"))
+    session.commit()
+    library = taxonomy.active_run_id(session, user.id)
+    trial = session.scalar(select(OrganizationRun.id).where(OrganizationRun.id != library, OrganizationRun.user_id == user.id))
+    session.commit()
+
+    def filing() -> dict:
+        """What each post is filed under in each run, and what the owner ruled about it."""
+        shown = {run: client.get("/api/items", params={"run_id": run, "page_size": 100}).json()["items"] for run in (library, trial)}
+        return {(run, i["id"]): [(c["path"], c["role"], c["source"]) for c in i["categories"]] for run, rows in shown.items() for i in rows} | {
+            ("rulings", i["id"]): sorted((d["decision"], d["path"]) for d in i["human_decisions"]) for i in shown[library]}
+
+    def write(step) -> tuple[int | None, set]:
+        """Do it; its undo batch, and all it may touch."""
+        what, which, name, in_trial = step
+        ids, run = [items[n] for n in sorted(which)], trial if in_trial else library
+        if what == "agent":
+            done = client.post("/api/query", json={"q": f'where id:{",".join(map(str, ids))} | label "{name}"', "run": trial if in_trial else None})
+            assert done.status_code == 200, done.text
+            return done.json()["batch_id"], {(run, i) for i in ids}
+        if what in ("pin", "reject"):  # a ruling holds in every run
+            done = client.post(f"/api/items/{ids[0]}/decisions", params={"run_id": run}, json={"path": [name], "decision": "pinned" if what == "pin" else "rejected"})
+            assert done.status_code in (201, 409), done.text  # a third pin is refused
+            return done.json().get("undo_batch_id"), {(where, ids[0]) for where in (library, trial, "rulings")}
+        inside = [i for i in items if [name] in [path for path, _, _ in filing()[trial, i]]]
+        body = {"category_id": tree(client, trial)[name]["id"], "verdict": "rejected"}
+        touched = {(trial, i) for i in inside}
+        if what == "except":  # approved, but for some posts: a ruling about each of those
+            out = [i for i in ids if i in inside]
+            body |= {"verdict": "approved", "exceptions": [{"item_id": i, "to": "uncategorized"} for i in out]}
+            touched = {(where, i) for i in out for where in (library, trial, "rulings")}
+        done = client.post(f"/api/runs/{trial}/review", json=body)
+        assert done.status_code == 200, done.text
+        return done.json()["undo_batch_id"], touched
+
+    for step in [("agent", {0, 1, 2, 3}, "X", True), *earlier]:  # the trial has something to review
+        write(step)
+    batch, touched = write(first)
+    for step in later:
+        write(step)
+    if batch is None:
+        return
+    before = filing()
+    answer = client.post(f"/api/undo/{batch}")
+    assert answer.status_code in (204, 409), answer.text  # refused once the owner ruled on the same posts again
+    after = filing()
+    assert {k: v for k, v in after.items() if k not in touched} == {k: v for k, v in before.items() if k not in touched}
+    assert answer.status_code == 204 or after == before
 
 
 def test_a_value_is_deleted_only_through_its_own_facet(client):
