@@ -8,6 +8,15 @@ The design is in `../DESIGN.md` (sections 3 to 5) and `../docs/CAPTURE_CONTRACT.
 
 Needs Python 3.12 through `uv`, and Postgres 17 with the three extensions available.
 
+Homebrew's `pgvector` 1.0.0 has no build for `postgresql@17`; there every statement with a vector fails with
+`could not access file "$libdir/vector"`. Build it once from source; existing databases stay as they are:
+
+```sh
+git clone --branch v0.8.7 https://github.com/pgvector/pgvector.git && cd pgvector
+make PG_CONFIG=/opt/homebrew/opt/postgresql@17/bin/pg_config
+make install PG_CONFIG=/opt/homebrew/opt/postgresql@17/bin/pg_config
+```
+
 ```sh
 cd backend
 uv sync
