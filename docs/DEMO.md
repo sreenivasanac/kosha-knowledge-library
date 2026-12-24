@@ -91,8 +91,10 @@ with `DATABASE_URL` and `KOSHA_MEDIA_DIR` in the `.env` as well.
 
 `demo-load` and `demo-reset` refuse to run unless `KOSHA_DEMO=true`, so neither can touch a normal instance by
 mistake. `demo-reset` also refuses a database that has any account besides `KOSHA_DEMO_EMAIL`, in case the variable is set
-on a real library. To change the demo's email, empty the database and run `demo-load` again. Leave the API keys out of the demo's `.env`: the server refuses every paid action anyway, and a key that is
-not there cannot be spent.
+on a real library. To change the demo's email, empty the database and run `demo-load` again.
+
+Leave the API keys out of the demo's `.env`: the server refuses every paid action anyway, and a key that is not there
+cannot be spent.
 
 On your own instance, set `KOSHA_DEMO_URL=https://demo.example.com` (and `KOSHA_LANDING=true` if you want the
 landing page) so the web app can link to the demo.
@@ -158,20 +160,7 @@ schema) and run `demo-reset` as above.
 ## 4. Limits to know
 
 - **Write limit.** The server allows 60 changing requests a minute per client address (`DEMO_WRITES_PER_MINUTE`),
-  counted in memory per process. Add one in nginx too:
-
-  ```nginx
-  # http { }
-  limit_req_zone $binary_remote_addr zone=kosha_demo:10m rate=60r/m;
-  # server { } of the demo
-  location /api/ {
-      limit_req zone=kosha_demo burst=30 nodelay;
-      proxy_set_header X-Forwarded-For $remote_addr;
-      proxy_set_header X-Forwarded-Proto $scheme;
-      proxy_pass http://127.0.0.1:8051;
-  }
-  ```
-
+  counted in memory per process. The nginx site in [deploy/README.md](../deploy/README.md) limits all requests as well.
 - **Search by meaning** works for the suggested searches only (matched without regard to case). Any other text is
   answered by keyword search, and the response says so (`notice: "demo_keyword_only"`). "More like this"
   (`similar:<id>`) and `groups` use the stored item embeddings and work for every item.
