@@ -36,6 +36,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -r
 COPY --from=backend /app/backend /app/backend
 COPY --from=web /web/dist /app/web/dist
 ENV PATH="/app/backend/.venv/bin:$PATH" KOSHA_MEDIA_DIR=/data/media KOSHA_TRACE_DIR=/data/traces PYTHONUNBUFFERED=1
+# matplotlib and numba (Constella's cluster maps) write their caches here, whatever user the container runs as.
+ENV MPLCONFIGDIR=/tmp/matplotlib NUMBA_CACHE_DIR=/tmp/numba
 WORKDIR /app/backend
 USER kosha
 EXPOSE 8000
