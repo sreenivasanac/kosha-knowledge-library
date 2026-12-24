@@ -3,20 +3,18 @@ an HTML page under KOSHA_TRACE_DIR.
 
 A run spans many requests, so its open trace is kept here for the whole
 process, opened at the first step and closed when the run is closed or the
-server stops. A trace is a record, never a dependency: a full disk or a missing
+server stops. Constella writes the page every few seconds at most, so of a run
+that goes quiet the last steps are only in the log: `page` writes them out for
+whoever asks for it. A trace is a record, never a dependency: a full disk or a missing
 folder is logged and the step it describes goes on.
 """
 import logging
 import threading
 from pathlib import Path
 
-from constella.trace import RunTrace, writer
+from constella.trace import RunTrace
 
 from kosha.config import get_settings
-
-# Constella rewrites the page every few seconds at most, and so leaves out the last steps of a run that
-# goes quiet. Steps come as fast as an agent sends pipelines, so here each one writes the page.
-writer.PAGE_EVERY_S = 0
 
 log = logging.getLogger(__name__)
 _open: dict[int, RunTrace] = {}
@@ -54,7 +52,20 @@ def close_all() -> None:
         close(run_id)
 
 
+def _page_path(run_id: int) -> Path:
+    return Path(get_settings().kosha_trace_dir) / _name(run_id) / "trace.html"
+
+
+def exists(run_id: int) -> bool:
+    return _page_path(run_id).is_file()
+
+
 def page(run_id: int) -> Path | None:
-    """The HTML page of a run's trace, when there is one."""
-    found = Path(get_settings().kosha_trace_dir) / _name(run_id) / "trace.html"
-    return found if found.is_file() else None
+    """The HTML page of a run's trace with every step so far, when there is one."""
+    with _lock:
+        if (trace := _open.get(run_id)) is not None:
+            try:
+                trace._write_page()  # RunTrace has no public call for this
+            except OSError:  # the page of some seconds ago is still there
+                log.exception("writing the trace page of run %s", run_id)
+    return _page_path(run_id) if exists(run_id) else None

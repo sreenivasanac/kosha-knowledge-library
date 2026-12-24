@@ -1,4 +1,5 @@
 """Health, removals, list order, and the request/login/CSRF guards."""
+import importlib.util
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -8,10 +9,11 @@ from sqlalchemy import select
 
 from kosha import auth
 from kosha.app import app, create_app
-from kosha.config import CSRF_HEADER, CSRF_HEADER_VALUE, LOGIN_MAX_FAILURES, MAX_BODY_BYTES, get_settings
+from kosha.config import BACKEND_DIR, CSRF_HEADER, CSRF_HEADER_VALUE, LOGIN_MAX_FAILURES, MAX_BODY_BYTES, get_settings
 from kosha.media import _download, allowed_url
 from kosha.models import DeletedItem, Item, ItemMedia, Setting, User
 from kosha.parsers.x_graphql import parse_timeline
+from kosha.search.query import parse
 from kosha.sync.scheduler import run_due
 from tests.helpers import category, filed
 from tests.xfix import NOV_10, entry, envelope, sort_index, timeline, tweet
@@ -127,6 +129,26 @@ def test_folder_page_without_folder_id_keeps_main_order():
     item = parse_timeline(page, {}, in_folder=True).items[0]
     assert item.saved_order is None and item.saved_at_est is None and item.collections == []
     assert parse_timeline(page, {}, in_folder=False).items[0].saved_order is not None
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("#ai rerankers -#spam", "category:ai rerankers -category:spam"),
+    ('#"Coding agents" (#=ai/rag OR primary:#ml/*)', 'category:"Coding agents" (=category:ai/rag OR category:ml)'),
+    ("is:untagged tags:0 tagged-by:ai -tagged-by:human", "state:uncategorized state:uncategorized origin:classifier -origin:human"),
+    ('tag-status:proposed folder:"To read" #ai', 'folder:"To read" category:ai'),
+    # What is quoted, or a regex, is text to find and not a tag term.
+    ('"issue #42 fixed" #bugs', '"issue #42 fixed" category:bugs'),
+    ('-"a  tags:0 b" note:"see #7 is:untagged"', '-"a  tags:0 b" note:"see #7 is:untagged"'),
+    ("/fix #\\d+/ #bugs", "/fix #\\d+/ category:bugs"),
+    ("c# a#b", "c# a#b"),
+])
+def test_a_stored_search_keeps_its_meaning_without_tags(old, new):
+    """Migration 0006 rewrites saved views and recent searches."""
+    spec = importlib.util.spec_from_file_location("m0006", BACKEND_DIR / "alembic/versions/0006_option_2b_taxonomy.py")
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    assert migration.new_query(old) == new
+    parse(new)
 
 
 def test_undo_survives_deleted_categories(client, session, user):

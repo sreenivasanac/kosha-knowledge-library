@@ -258,10 +258,17 @@ REWRITES = (
 )
 
 
+# What the owner wrote as text to find: a "phrase", a key:"quoted value", a /regex/. Not #"a tag".
+LITERAL = re.compile(r'((?<![^\s(-])(?:[^\s()"#]*"[^"]*"|/(?:\\.|[^/\\])+/(?![^\s)])))')
+
+
 def new_query(query: str) -> str:
-    for pattern, replacement in REWRITES:
-        query = re.sub(pattern, replacement, query)
-    return re.sub(r'\s+', ' ', query).strip()
+    parts = LITERAL.split(query)  # every second one is a literal
+    for at in range(0, len(parts), 2):
+        for pattern, replacement in REWRITES:
+            parts[at] = re.sub(pattern, replacement, parts[at])
+        parts[at] = re.sub(r'\s+', ' ', parts[at])
+    return ''.join(parts).strip()
 
 
 def upgrade() -> None:

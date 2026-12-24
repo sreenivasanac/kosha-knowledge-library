@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from typer.testing import CliRunner
 
 from kosha import auth, demo, keys, runs
+from kosha import taxonomy_service as taxonomy
 from kosha.app import app
 from kosha.cli import app as cli
 from kosha.config import CSRF_HEADER, CSRF_HEADER_VALUE, get_settings
@@ -486,6 +487,26 @@ def test_demo_limits_writes_per_address(user, demo_mode, monkeypatch):
     codes = [visitor.post("/api/search/parse", json={"q": "x"}).status_code for _ in range(5)]
     assert codes[:3] == [401, 401, 401] and codes[3:] == [429, 429]
     assert visitor.get("/api/public-config").status_code == 200  # reads are not limited
+
+
+def test_demo_export_gives_each_post_one_main_category(client, user, session, tmp_path):
+    client.post("/api/captures", json=envelope("bookmarks_page", bookmarks_page()))
+    run = taxonomy.get_run(session, user.id)
+    run.max_categories = 3
+    session.commit()
+    item_id = next(i["id"] for i in client.get("/api/items").json()["items"] if i["source_id"] == "1002")
+    for name, role in (("Main", "primary"), ("Side", "secondary"), ("Extra", "other")):
+        category(client, name)
+        decide(client, item_id, name, role=role)
+
+    def roles(*names):
+        demo.export_bundle(session, "admin@example.test", list(names), 10, tmp_path)
+        run = json.loads((tmp_path / "bundle.json").read_text())["organization"]["runs"][0]
+        name_of = {c["stable_id"]: c["name"] for c in run["categories"]}
+        return {name_of[f["category"]]: f["role"] for f in run["filed"]}
+
+    assert roles("Main", "Side", "Extra") == {"Main": "primary", "Side": "secondary", "Extra": "other"}
+    assert roles("Side", "Extra") == {"Side": "primary", "Extra": "other"}  # the main one stayed behind
 
 
 def test_demo_bundle_export_load_reset(client, user, session, tmp_path, monkeypatch):

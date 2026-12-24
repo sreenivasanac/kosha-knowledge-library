@@ -47,6 +47,7 @@ from kosha.models import (
     categories_id_seq,
 )
 from kosha.pipeline.parser import Stage
+from kosha.serialize import ROLE_ORDER
 
 REFUSAL = {"message": "Not available in the demo", "code": "demo"}
 
@@ -263,8 +264,8 @@ def export_bundle(session: Session, email: str, category_paths: list[str], limit
         if row["to_item_id"] not in held:
             row["to_item_id"], row["target_state"] = None, ("unavailable" if row["target_state"] == "unavailable" else "missing")
     media = list(session.scalars(select(ItemMedia).where(ItemMedia.item_id.in_(every)).order_by(ItemMedia.id)))
-    filed = list(session.scalars(select(ItemCategory).where(ItemCategory.item_id.in_(ids), ItemCategory.category_id.in_(allowed))
-                                 .order_by(ItemCategory.item_id, ItemCategory.role)))
+    filed = sorted(session.scalars(select(ItemCategory).where(ItemCategory.item_id.in_(ids), ItemCategory.category_id.in_(allowed))),
+                   key=lambda f: (f.item_id, ROLE_ORDER[f.role], f.category_id))
     # Whoever filed it, in the demo it was not the visitor: a hand-filed item travels as an imported one.
     # The first of an item's exported categories is its main one, whatever stayed behind.
     main: set[int] = set()

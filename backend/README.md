@@ -255,7 +255,7 @@ real library are in `../docs/experiments/pipeline_smoke_2026-11-21.md`.
 
 - Jev reads the first 2,000 characters of an item's text, never the summary, and every call uses one request layout
   (many items per request); both follow Constella's measurements, quoted at the top of `kosha/jev.py`.
-- Answers are cached in `jev_questions` / `jev_answers` by (question, item, text); a repeat costs nothing. Every call
+- Answers are cached in `score_cache` by (question, item, text); a repeat costs nothing. Every call
   is a `spend_ledger` row with what it would have cost uncached.
 - Budgets are the user settings `jev_run_budget_usd` (one call, inside a trial run as well, and a run's total when it
   was started without a budget; default $0.50), `jev_run_max_budget_usd` (the most any trial run may spend, whatever

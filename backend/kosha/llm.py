@@ -79,7 +79,8 @@ def _api_key(model: str, speech: bool = False) -> str | None:
     provider's key in the process environment itself. Raises NoKeyError when
     there is none, so the provider is never called without one."""
     provider = provider_of(model)
-    key = keys.get_key("openai") if provider == "openai" else (transcription_key() if speech else None)
+    # A speech model of another provider has a key of its own, whichever provider that is.
+    key = transcription_key() if speech and provider != "openai" else keys.get_key(provider) if provider in keys.KEY_ENV else None
     if key:
         return key
     if provider != "openai" and litellm.validate_environment(model=model).get("keys_in_environment"):
@@ -206,7 +207,7 @@ def describe(session: Session, user_id: int, items: list, *, max_usd: float, dry
                "output_limit_field": "max_completion_tokens" if provider == "openai" else "max_tokens"}
     if dry_run:
         return enrich.describe(items, dry_run=True, max_usd=max_usd, **options)
-    api_key = _api_key(model) or keys.get_key(provider)
+    api_key = _api_key(model)
     owner = {"run_id": run_id} if run_id else {}
     row = _reserve(session, user_id, model, "describe", max_usd, **owner)
     try:
