@@ -1,7 +1,7 @@
 /** /taxonomy: categories (a tree) and facets (flat lists of values), each with a definition the classifier reads. */
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { ChevronLeft, Plus, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { AlertDialogDescription } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
@@ -228,6 +228,8 @@ export function TaxonomyPage() {
   const empty = isFacets ? facets.length === 0 : all.length === 0;
   const close = () => go({});
 
+  /** One column wide, a row leads to another screen. */
+  const opens = <ChevronRight size={16} aria-hidden className="shrink-0 text-ink-3 @min-[45rem]:hidden" />;
   const pane = (title: string, body: ReactNode, action?: ReactNode) => (
     <section aria-label={title} className="rounded-lg border border-line bg-surface p-4">
       <Button variant="ghost" className="-ml-2 mb-1 h-11 px-2 @min-[45rem]:hidden" onClick={close}>
@@ -278,12 +280,15 @@ export function TaxonomyPage() {
               <ul aria-label="Facets" className="divide-y divide-line">
                 {facets.map((f) => (
                   <li key={f.id}>
-                    <button aria-current={f.id === open || undefined} onClick={() => go({ open: f.id })} className={cn('block w-full px-4 py-2.5 text-left text-sm', f.id === open ? 'bg-accent' : 'hover:bg-sunken/60')}>
-                      <span className="flex justify-between gap-3">
-                        <span className={cn('min-w-0 truncate font-medium', f.id === open && 'text-primary')}>{f.name}</span>
-                        {f.selection === 'single' && <span className="shrink-0 text-ink-2">Only one per post</span>}
+                    <button aria-current={f.id === open || undefined} onClick={() => go({ open: f.id })} className={cn('flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm', f.id === open ? 'bg-accent' : 'hover:bg-sunken/60')}>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex justify-between gap-3">
+                          <span className={cn('min-w-0 truncate font-medium', f.id === open && 'text-primary')}>{f.name}</span>
+                          {f.selection === 'single' && <span className="shrink-0 text-ink-2">Only one per post</span>}
+                        </span>
+                        <span className="line-clamp-2 text-ink-2">{f.values.map((v) => v.name).join(', ')}</span>
                       </span>
-                      <span className="line-clamp-2 text-ink-2">{f.values.map((v) => v.name).join(', ')}</span>
+                      {opens}
                     </button>
                   </li>
                 ))}
@@ -300,6 +305,7 @@ export function TaxonomyPage() {
                         <span className="min-w-0 flex-1 truncate">{filter ? showPath(c.path) : c.node.name}</span>
                         {!c.node.scorable && <span className="shrink-0 text-xs text-ink-2">By hand only</span>}
                         <span className="min-w-10 shrink-0 text-right text-xs tabular-nums text-ink-3">{c.node.count.toLocaleString()}</span>
+                        {opens}
                       </button>
                     </li>
                   ))}

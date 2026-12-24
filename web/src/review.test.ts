@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { allPicked, destinationOf, exceptionsOf, isPicked, pick, pickAll, pickedCount, sendAll, sendOne, type Picks } from './review';
+import { allPicked, canGoBack, destinationOf, exceptionsOf, isPicked, pick, pickAll, pickedCount, sendAll, sendOne, type Picks } from './review';
 
 const posts = [1, 2, 3, 4].map((id) => ({ id, canGoBack: id !== 4 }));
 
@@ -19,6 +19,16 @@ describe('approving with a few exceptions', () => {
     expect(exceptionsOf(p, posts).map((e) => e.to)).toEqual(['uncategorized', 'previous']);
     expect(exceptionsOf(sendAll(p, 'previous'), posts).map((e) => e.to)).toEqual(['previous', 'previous']);
     expect(destinationOf(sendAll(p, 'uncategorized'), 2, true)).toBe('uncategorized');
+  });
+  it('offers the way back only where it changes something', () => {
+    const post = (previous: string[] | null, stays: boolean, ...paths: string[][]) => ({ diff: { previous, previous_stays: stays }, categories: paths.map((path) => ({ path })) });
+    expect(canGoBack(post(['Cooking'], true, ['AI', 'RAG']), ['AI'])).toBe(true);
+    expect(canGoBack(post(['AI'], true, ['AI', 'RAG']), ['AI'])).toBe(true); // it went deeper
+    expect(canGoBack(post(['AI', 'RAG'], true, ['AI', 'RAG'], ['AI', 'Agents']), ['AI'])).toBe(true);
+    expect(canGoBack(post(['AI', 'RAG'], true, ['AI', 'RAG'], ['Cooking']), ['AI'])).toBe(false); // what the run added is elsewhere
+    expect(canGoBack(post(['ai', 'rag'], true, ['AI', 'RAG']), ['AI'])).toBe(false);
+    expect(canGoBack(post(['Cooking'], false, ['AI']), ['AI'])).toBe(false);
+    expect(canGoBack(post(null, false, ['AI']), ['AI'])).toBe(false);
   });
   it('goes from some to all, and from all to none', () => {
     const some = pick(allPicked(), 3);

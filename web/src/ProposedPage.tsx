@@ -2,7 +2,7 @@
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, RotateCcw, X } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { AlertDialogDescription } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -18,7 +18,7 @@ import { DOUBTFUL_BELOW } from './constants';
 import { shortDate, usd } from './format';
 import { PageHeader } from './PageHeader';
 import type { ProposedOpen as Open, ProposedSearch, ProposedShow as Show } from './nav';
-import { allPicked, destinationOf, exceptionsOf, isPicked, pick, pickAll, pickedCount, sendAll, sendOne, type Destination } from './review';
+import { allPicked, canGoBack, destinationOf, exceptionsOf, isPicked, pick, pickAll, pickedCount, sendAll, sendOne, type Destination } from './review';
 import { closeOverlay, getState, openOverlay, setState, toast, toastError } from './store';
 import { categoryToken, flattenCategories, runsQuery, showPath, taxonomyQuery, type FlatCategory, type ItemCategory, type PromotePreview, type Run } from './taxonomy';
 import { ErrorNote, Hint, Keys, Modal, useBindings, usePageHandlers } from './ui';
@@ -68,10 +68,11 @@ export function DiffBadge({ item }: { item: Item }) {
   return <span className="w-fit max-w-full truncate rounded-sm bg-accent px-1.5 py-0.5 text-xs font-medium text-primary">{text}</span>;
 }
 
-/** The run's posts beside the library as it is. `arrivedIn`: only what the run put in that category, which is what its +number counts. */
-const trialItems = (run: number, active: number, q: string, page: number, size = PAGE, arrivedIn?: number) => ({
+/** The run's posts beside the library as it is. `arrivedIn`: only what the run put in that category, which is what its +number counts;
+ *  or the changed posts it put in none. */
+const trialItems = (run: number, active: number, q: string, page: number, size = PAGE, arrivedIn?: number | 'none') => ({
   queryKey: ['items', 'trial', run, q, page, size, arrivedIn],
-  queryFn: () => api<ItemPage>(`/api/items?${new URLSearchParams({ q, run_id: String(run), diff_against: String(active), page: String(page), page_size: String(size), ...(arrivedIn && { arrived_in: String(arrivedIn) }) })}`),
+  queryFn: () => api<ItemPage>(`/api/items?${new URLSearchParams({ q, run_id: String(run), diff_against: String(active), page: String(page), page_size: String(size), ...(arrivedIn === 'none' ? { no_arrival: 'true' } : arrivedIn && { arrived_in: String(arrivedIn) }) })}`),
 });
 
 /** The post itself: enough to judge it, and a click shows all of it. */
@@ -158,19 +159,24 @@ function ReviewPane({ run, active, show, page, go, keys, category, onNext }: Pan
   const name = category.path.at(-1);
   const inside = flattenCategories(category.node.children).length;
   const arrived = category.node.gained ?? 0;
-  /** Only a post that had a category, which this run also has, can go back to it. */
-  const canGoBack = (i: Item) => !!i.diff?.previous_stays;
+  const goesBack = (i: Item) => canGoBack(i, category.path);
+  /** What the page said of each post ticked or unticked by hand, for the ones on a page that is no longer shown. */
+  const said = useRef(new Map<number, boolean>());
+  const toggle = (i: Item) => {
+    said.current.set(i.id, goesBack(i));
+    setPicks(pick(picks, i.id));
+  };
 
-  /** Every post of the view when "select all" is off; else the unticked ones are known already. The server settles who cannot go back. */
+  /** Every post of the view when "select all" is off; else the unticked ones are known already. */
   async function unticked() {
-    if (picks.all) return exceptionsOf(picks, [...picks.flipped].map((id) => ({ id, canGoBack: true })));
-    const ids: number[] = [];
+    if (picks.all) return exceptionsOf(picks, [...picks.flipped].map((id) => ({ id, canGoBack: !!said.current.get(id) })));
+    const inView: { id: number; canGoBack: boolean }[] = [];
     for (let at = 1; ; at++) {
       const found = await queryClient.fetchQuery(items(at, ALL_PAGE));
-      ids.push(...found.items.map((i) => i.id));
+      inView.push(...found.items.map((i) => ({ id: i.id, canGoBack: goesBack(i) })));
       if (at >= found.pages) break;
     }
-    return exceptionsOf(picks, ids.map((id) => ({ id, canGoBack: true })));
+    return exceptionsOf(picks, inView);
   }
   async function decide(body: { verdict: 'approved' | 'rejected' | null; to?: Destination }, message: string) {
     if (busy) return;
@@ -272,10 +278,10 @@ function ReviewPane({ run, active, show, page, go, keys, category, onNext }: Pan
           <ul aria-label="Posts" className={cn('divide-y divide-line border-t border-line', posts.isPlaceholderData && 'opacity-60')}>
             {posts.data.items.map((item) => {
               const on = isPicked(picks, item.id);
-              const back = canGoBack(item);
+              const back = goesBack(item);
               return (
                 <li key={item.id} className="flex items-start gap-3 px-4 py-2.5">
-                  {!verdict && <Checkbox className="mt-1 border-ink-3 max-sm:after:-inset-3.5" aria-label={`Select the post by ${item.author.name ?? item.author.handle ?? 'an unknown author'}`} checked={on} onCheckedChange={() => setPicks(pick(picks, item.id))} />}
+                  {!verdict && <Checkbox className="mt-1 border-ink-3 max-sm:after:-inset-3.5" aria-label={`Select the post by ${item.author.name ?? item.author.handle ?? 'an unknown author'}`} checked={on} onCheckedChange={() => toggle(item)} />}
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <PostText item={item} />
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 empty:hidden">
@@ -312,8 +318,8 @@ function RulingRow({ item, run, doubt }: { item: Item; run: Run; doubt?: ItemCat
   const [ruled, setRuled] = useState<{ text: string; batch: number } | null>(null);
   const rule = useMutation({
     // A category of the run is named by its path there; the one the post had before, by its path in the library.
-    mutationFn: (r: { decision: 'pinned' | 'rejected'; path: string[]; text: string }) =>
-      api<{ undo_batch_id: number }>(`/api/items/${item.id}/decisions${doubt ? `?run_id=${run.id}` : ''}`, { method: 'POST', body: { decision: r.decision, path: r.path, role: r.decision === 'pinned' ? (doubt?.role ?? 'primary') : undefined } }),
+    mutationFn: (r: { decision: 'pinned' | 'rejected'; path: string[]; text: string; role?: ItemCategory['role'] }) =>
+      api<{ undo_batch_id: number }>(`/api/items/${item.id}/decisions${doubt ? `?run_id=${run.id}` : ''}`, { method: 'POST', body: { decision: r.decision, path: r.path, role: r.role } }),
     onSuccess: ({ undo_batch_id: batch }, { text }) => {
       setRuled({ text, batch });
       setState({ undoStack: [...getState().undoStack, batch] });
@@ -321,7 +327,12 @@ function RulingRow({ item, run, doubt }: { item: Item; run: Run; doubt?: ItemCat
     },
     onError: toastError,
   });
-  const previous = item.diff?.previous;
+  const { status, previous, previous_stays, lost = [] } = item.diff ?? {};
+  const was = showPath(previous ?? []);
+  const now = item.categories?.[0];
+  // What it can keep: its main category; or, when that is the same, each one it loses beside it.
+  const keep = status === 'second' ? lost.filter((l) => l.stays).map((l) => ({ path: l.path, role: 'secondary' as const })) : previous && previous_stays ? [{ path: previous, role: 'primary' as const }] : [];
+  const text = status === 'second' ? `Stays in ${was}, no longer in ${lost.map((l) => showPath(l.path)).join(' or ')}` : `Was in ${was}${previous_stays ? '' : ', which this run does not have'}${now ? `, now in ${showPath(now.path)}` : ''}`;
   return (
     <li className="space-y-1.5 px-4 py-2.5">
       <PostText item={item} />
@@ -332,7 +343,7 @@ function RulingRow({ item, run, doubt }: { item: Item; run: Run; doubt?: ItemCat
             <span className="tabular-nums text-ink-2">{percent(doubt.confidence!)} sure</span>
           </>
         ) : (
-          <span className="min-w-0 break-words text-ink-2">{item.diff?.previous_stays ? `Was in ${showPath(previous ?? [])}` : `Was in ${showPath(previous ?? [])}, which this run does not have`}</span>
+          <span className="min-w-0 break-words text-ink-2">{text}</span>
         )}
         {ruled ? (
           <span role="status" className="ml-auto flex items-center gap-2 text-ink-2">
@@ -345,7 +356,7 @@ function RulingRow({ item, run, doubt }: { item: Item; run: Run; doubt?: ItemCat
           <span className="ml-auto flex gap-2 empty:hidden max-sm:w-full max-sm:*:flex-1">
             {doubt ? (
               <>
-                <Button variant="outline" className="max-sm:h-11" disabled={rule.isPending} onClick={() => rule.mutate({ decision: 'pinned', path: doubt.path, text: 'Pinned here' })}>
+                <Button variant="outline" className="max-sm:h-11" disabled={rule.isPending} onClick={() => rule.mutate({ decision: 'pinned', path: doubt.path, role: doubt.role, text: 'Pinned here' })}>
                   <Check className="text-ok" /> Keep here
                 </Button>
                 <Button variant="outline" className="max-sm:h-11" disabled={rule.isPending} onClick={() => rule.mutate({ decision: 'rejected', path: doubt.path, text: `Not in ${doubt.path.at(-1)}` })}>
@@ -353,11 +364,11 @@ function RulingRow({ item, run, doubt }: { item: Item; run: Run; doubt?: ItemCat
                 </Button>
               </>
             ) : (
-              previous && item.diff?.previous_stays && (
-                <Button variant="outline" className="max-sm:h-11" disabled={rule.isPending} onClick={() => rule.mutate({ decision: 'pinned', path: previous, text: `Stays in ${previous.at(-1)}` })}>
-                  Keep in {previous.at(-1)}
+              keep.map(({ path, role }) => (
+                <Button key={path.join('/')} variant="outline" className="max-sm:h-11" disabled={rule.isPending} onClick={() => rule.mutate({ decision: 'pinned', path, role, text: `Stays in ${path.at(-1)}` })}>
+                  Keep in {path.at(-1)}
                 </Button>
-              )
+              ))
             )}
           </span>
         )}
@@ -366,19 +377,19 @@ function RulingRow({ item, run, doubt }: { item: Item; run: Run; doubt?: ItemCat
   );
 }
 
-/** Posts ruled on one by one: the doubtful ones (of a category, or all of them), and the ones that lose their category. */
-function RulingPane({ run, active, show, page, go, keys, category }: PaneProps & { category?: FlatCategory }) {
+/** Posts ruled on one by one: the doubtful ones (of a category, or all of them), the ones that lose their category, and the ones that changed without a new one. */
+function RulingPane({ run, active, show, page, go, keys, category, noArrival }: PaneProps & { category?: FlatCategory; noArrival?: boolean }) {
   const doubtful = show === 'doubtful';
-  const q = doubtful ? [category && categoryToken(category.path), DOUBTFUL].filter(Boolean).join(' ') : NO_LONGER_FILED;
-  const posts = useQuery({ ...trialItems(run.id, active, q, page), placeholderData: keepPreviousData });
+  const q = doubtful ? [category && categoryToken(category.path), DOUBTFUL].filter(Boolean).join(' ') : noArrival ? CHANGED : NO_LONGER_FILED;
+  const posts = useQuery({ ...trialItems(run.id, active, q, page, PAGE, noArrival ? 'none' : undefined), placeholderData: keepPreviousData });
   const total = posts.data?.total ?? 0;
   usePageHandlers({ ...keys, 'page.prev': () => page > 1 && go({ page: page - 1 }), 'page.next': () => page * PAGE < total && go({ page: page + 1 }) });
   // The classifier's own unsure answer; inside a category, the one that belongs to it.
   const doubtOf = (i: Item) => i.categories?.find((c) => c.source === 'classifier' && c.confidence != null && c.confidence < DOUBTFUL_BELOW && (!category || category.path.every((p, at) => c.path[at] === p)));
   return (
     <Pane
-      title={category ? showPath(category.path) : doubtful ? 'All doubtful posts' : 'Now uncategorized'}
-      about={category?.node.description ?? (doubtful ? 'The classifier filed these without being sure. What you say here holds in every run.' : 'These have a category in your library, and none in this run.')}
+      title={category ? showPath(category.path) : doubtful ? 'All doubtful posts' : noArrival ? NO_ARRIVAL_LABEL : 'Now uncategorized'}
+      about={category?.node.description ?? (doubtful ? 'The classifier filed these without being sure. What you say here holds in every run.' : noArrival ? 'These lose a second category, or another category they had becomes the main one.' : 'These have a category in your library, and none in this run.')}
       back={() => go({ cat: undefined })}
     >
       <div className="h-3" />
@@ -389,7 +400,7 @@ function RulingPane({ run, active, show, page, go, keys, category }: PaneProps &
           <ErrorNote error={posts.error} retry={() => void posts.refetch()} />
         </div>
       ) : total === 0 ? (
-        <p className="border-t border-line px-4 py-8 text-sm text-ink-2">{doubtful ? 'No doubtful posts here.' : 'Every post keeps a category.'}</p>
+        <p className="border-t border-line px-4 py-8 text-sm text-ink-2">{doubtful ? 'No doubtful posts here.' : noArrival ? 'No such posts.' : 'Every post keeps a category.'}</p>
       ) : (
         <>
           <ul aria-label="Posts" className={cn('divide-y divide-line border-t border-line', posts.isPlaceholderData && 'opacity-60')}>
@@ -407,19 +418,29 @@ function RulingPane({ run, active, show, page, go, keys, category }: PaneProps &
 const DOUBTFUL = `origin:classifier conf:<${DOUBTFUL_BELOW}`;
 /** Not `state:uncategorized`: that leaves out a post that still has a facet. */
 const NO_LONGER_FILED = 'is:moved -state:placed';
+const CHANGED = 'is:moved';
+const NO_ARRIVAL_LABEL = 'No new category';
 const GRID = 'grid grid-cols-1 items-start gap-4 @min-[52rem]:grid-cols-[minmax(18rem,24rem)_minmax(0,1fr)]';
+
+const openOf = (row: FlatCategory | { open: Open }): Open => ('open' in row ? row.open : row.id);
 
 /** The run's tree on the left with what each category gains and loses; the chosen one's posts on the right. */
 function ByCategory({ run, active, show, cat, page, go }: { run: Run; active: number; show: Show; cat?: Open; page: number; go: Go }) {
   const query = useQuery({ ...taxonomyQuery(run.id), placeholderData: keepPreviousData });
   // Asked for its total; opening the row then needs no second request.
   const unfiled = useQuery({ ...trialItems(run.id, active, NO_LONGER_FILED, 1), enabled: show === 'moved' }).data?.total ?? 0;
+  const noArrival = useQuery({ ...trialItems(run.id, active, CHANGED, 1, PAGE, 'none'), enabled: show === 'moved' }).data?.total ?? 0;
   const all = flattenCategories(query.data?.categories ?? []);
   // A reviewed category stays in the list, also when rejecting it left nothing moving there.
   const rows = show === 'moved' ? all.filter(({ node }) => (node.gained ?? 0) + (node.lost ?? 0) > 0 || node.review || node.is_new) : all;
-  const extra: { open: Open; label: string; count: number } | null = show === 'doubtful' ? { open: 'doubtful', label: 'All doubtful posts', count: run.doubtful } : show === 'moved' && unfiled > 0 ? { open: 'uncategorized', label: 'Now uncategorized', count: unfiled } : null;
-  // The doubtful view starts with all of them; the posts that lose their category come after the categories.
-  const order: Open[] = extra ? (show === 'doubtful' ? [extra.open, ...rows.map((r) => r.id)] : [...rows.map((r) => r.id), extra.open]) : rows.map((r) => r.id);
+  const extras: { open: Open; label: string; count: number }[] =
+    show === 'doubtful'
+      ? [{ open: 'doubtful', label: 'All doubtful posts', count: run.doubtful }]
+      : show === 'moved'
+        ? [{ open: 'no-arrival' as const, label: NO_ARRIVAL_LABEL, count: noArrival }, { open: 'uncategorized' as const, label: 'Now uncategorized', count: unfiled }].filter((e) => e.count > 0)
+        : [];
+  // The doubtful view starts with all of them; the posts no category lists come after the categories.
+  const order: Open[] = show === 'doubtful' ? [...extras, ...rows].map(openOf) : [...rows, ...extras].map(openOf);
   const current = cat != null && order.includes(cat) ? cat : order[0];
   const at = order.indexOf(current);
   const category = rows.find((r) => r.id === current);
@@ -448,7 +469,7 @@ function ByCategory({ run, active, show, cat, page, go }: { run: Run; active: nu
 
   /** One column wide, a row leads to another screen. */
   const opens = <ChevronRight size={16} aria-hidden className="shrink-0 text-ink-3 @min-[52rem]:hidden" />;
-  const special = extra && (
+  const special = extras.map((extra) => (
     <li key={extra.open} className="border-b border-line last:border-b-0">
       <button aria-current={current === extra.open || undefined} onClick={() => go({ cat: extra.open })} className={cn('flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm max-lg:min-h-11', current === extra.open ? '@min-[52rem]:bg-accent' : 'hover:bg-sunken/60')}>
         <span className="min-w-0 flex-1 font-medium">{extra.label}</span>
@@ -456,7 +477,7 @@ function ByCategory({ run, active, show, cat, page, go }: { run: Run; active: nu
         {opens}
       </button>
     </li>
-  );
+  ));
   const pane = { run, active, show, page, go, keys };
   // A pane keeps its ticks while pages turn, and starts fresh for another category or view.
   const key = `${run.id} ${show} ${current}`;
@@ -493,8 +514,8 @@ function ByCategory({ run, active, show, cat, page, go }: { run: Run; active: nu
         </ul>
       </div>
 
-      <section aria-label={category ? showPath(category.path) : extra?.label} className={cn('overflow-hidden rounded-lg border border-line bg-surface', cat == null && '@max-[52rem]:hidden')}>
-        {category && show !== 'doubtful' ? <ReviewPane key={key} {...pane} category={category} onNext={next} /> : <RulingPane key={key} {...pane} category={category} />}
+      <section aria-label={category ? showPath(category.path) : extras.find((e) => e.open === current)?.label} className={cn('overflow-hidden rounded-lg border border-line bg-surface', cat == null && '@max-[52rem]:hidden')}>
+        {category && show !== 'doubtful' ? <ReviewPane key={key} {...pane} category={category} onNext={next} /> : <RulingPane key={key} {...pane} category={category} noArrival={current === 'no-arrival'} />}
       </section>
     </div>
   );

@@ -10,6 +10,7 @@ describe('what a page reads from its URL', () => {
     expect(kept(validateTaxonomySearch({ open: 7 }))).toEqual({ open: 7 });
     expect(kept(validateOrganizeSearch({ show: 'skipped', question: 3 }))).toEqual({ show: 'skipped', question: 3 });
     expect(kept(validateProposedSearch({ run: 2, show: 'doubtful', cat: 'doubtful', page: 2 }))).toEqual({ run: 2, show: 'doubtful', cat: 'doubtful', page: 2 });
+    expect(kept(validateProposedSearch({ cat: 'no-arrival' }))).toEqual({ cat: 'no-arrival' });
     expect(kept(validateProposedSearch({ cat: 12 }))).toEqual({ cat: 12 });
   });
   it('drops anything else', () => {

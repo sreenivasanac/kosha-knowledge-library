@@ -80,6 +80,8 @@ export interface ItemDiff {
   previous: string[] | null;
   /** The run shown has that category too, so the post can go back to it. */
   previous_stays: boolean;
+  /** Every category it had in the library and has no more. */
+  lost: { path: string[]; stays: boolean }[];
 }
 export interface Run {
   id: number;

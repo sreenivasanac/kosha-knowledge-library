@@ -52,8 +52,8 @@ export interface OrganizeSearch {
 export const validateOrganizeSearch = (raw: Record<string, unknown>): OrganizeSearch => ({ show: oneOf(['open', 'answered', 'skipped'], raw.show), question: positive(raw.question) });
 
 export type ProposedShow = 'all' | 'moved' | 'doubtful';
-/** What the right side of /proposed shows: a category of the run, the posts it leaves without one, or every doubtful post. */
-export type ProposedOpen = number | 'uncategorized' | 'doubtful';
+/** What the right side of /proposed shows: a category of the run, the posts it leaves without one, the changed posts that got no new one, or every doubtful post. */
+export type ProposedOpen = number | 'uncategorized' | 'no-arrival' | 'doubtful';
 export interface ProposedSearch {
   run?: number;
   show?: ProposedShow;
@@ -63,7 +63,7 @@ export interface ProposedSearch {
 export const validateProposedSearch = (raw: Record<string, unknown>): ProposedSearch => ({
   run: positive(raw.run),
   show: oneOf(['all', 'moved', 'doubtful'], raw.show),
-  cat: oneOf(['uncategorized', 'doubtful'] as const, raw.cat) ?? positive(raw.cat),
+  cat: oneOf(['uncategorized', 'no-arrival', 'doubtful'] as const, raw.cat) ?? positive(raw.cat),
   page: positive(raw.page),
 });
 
