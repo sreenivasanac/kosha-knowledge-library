@@ -13,17 +13,12 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { cn } from '@/lib/utils';
 import { api, invalidateLibrary } from './api';
 import { CATEGORY_COLORS } from './constants';
-import { goQuery } from './nav';
+import { goQuery, type TaxonomySearch } from './nav';
 import { PageHeader } from './PageHeader';
 import { closeOverlay, openOverlay, toast, toastError } from './store';
 import { categoryToken, flattenCategories, showPath, taxonomyQuery, type Facet, type FlatCategory } from './taxonomy';
 import { ErrorNote, Modal, Toggle, useAction } from './ui';
 
-interface TaxonomySearch {
-  tab?: 'facets';
-  /** The open category or facet; `new` is the form for one. */
-  open?: number | 'new';
-}
 const FIELD = 'grid gap-1 text-sm font-medium';
 const TALL = 'max-sm:h-11';
 
@@ -220,8 +215,8 @@ function FacetForm({ f, onDone }: { f?: Facet; onDone: () => void }) {
 
 export function TaxonomyPage() {
   const navigate = useNavigate();
-  const { tab, open } = useSearch({ strict: false }) as TaxonomySearch;
-  const go = (patch: TaxonomySearch) => void navigate({ to: '/taxonomy', search: { tab, ...patch } as never });
+  const { tab, open } = useSearch({ from: '/app/taxonomy' });
+  const go = (patch: TaxonomySearch) => void navigate({ to: '/taxonomy', search: { tab, ...patch } });
   const query = useQuery(taxonomyQuery());
   const [filter, setFilter] = useState('');
   const facets = query.data?.facets ?? [];

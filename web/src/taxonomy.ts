@@ -74,7 +74,9 @@ export interface HumanDecision {
   path: string[];
 }
 export interface ItemDiff {
-  status: 'same' | 'moved' | 'added' | 'removed';
+  /** What became of the main category; `second`: it is the same, and the post gained or lost another one. */
+  status: 'same' | 'moved' | 'added' | 'removed' | 'second';
+  /** The main category it had. */
   previous: string[] | null;
   /** The run shown has that category too, so the post can go back to it. */
   previous_stays: boolean;
@@ -98,6 +100,8 @@ export interface PromotePreview {
   moved: number;
   newly_placed: number;
   no_longer_placed: number;
+  /** Posts that keep their main category and gain or lose a second one. */
+  second_changed: number;
   decisions_kept: number;
   /** The owner's pins and rejections whose category this run does not have. */
   missing_targets: string[];

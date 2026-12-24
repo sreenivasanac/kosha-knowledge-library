@@ -136,7 +136,7 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
 
   return (
     <aside data-drawer aria-label="Reader" className="fixed inset-y-0 right-0 z-30 flex w-full sm:w-(--drawer-w) flex-col border-l border-line bg-surface shadow-pop">
-      <div className="flex items-center gap-0.5 border-b border-line px-2 py-1.5">
+      <div className="flex items-center gap-0.5 border-b border-line px-2 pb-1.5 pt-[calc(0.375rem+env(safe-area-inset-top))]">
         <Hint label={'Previous item'} action="move.prev"><button className={iconButton} onClick={() => runAction('move.prev')} aria-label="Previous item">
           <ChevronUp size={17} />
         </button></Hint>
@@ -172,7 +172,7 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
         </button></Hint>
       </div>
 
-      <div className="flex-1 space-y-6 overflow-y-auto px-5 py-4">
+      <div className="flex-1 space-y-6 overflow-y-auto px-5 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-4">
         {query.isPending ? (
           <div className="space-y-3" aria-busy="true">
             <Skeleton className="h-10 w-2/3" />

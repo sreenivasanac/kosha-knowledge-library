@@ -127,7 +127,7 @@ export function FilingEditor({ item }: { item: Item }) {
   const rulings = (item.human_decisions ?? []).filter((d) => d.decision !== 'pinned' || d.kind === 'state');
   const facetName = (slug: string) => taxonomy?.facets.find((f) => f.slug === slug);
   const say = (d: HumanDecision) => {
-    if (d.kind === 'state') return 'Stays uncategorized';
+    if (d.kind === 'state') return d.path[0] === 'skipped' ? 'Left out of organizing' : 'Stays uncategorized';
     if (d.kind === 'category') return `Not in ${showPath(d.path)}${d.decision === 'rejected_subtree' ? ' or anything under it' : ''}`;
     const facet = facetName(d.path[0]);
     return `Not ${facet?.name ?? d.path[0]}: ${facet?.values.find((v) => v.slug === d.path[1])?.name ?? d.path[1]}`;

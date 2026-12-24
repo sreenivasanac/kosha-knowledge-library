@@ -17,20 +17,12 @@ import { percent } from './Categories';
 import { DOUBTFUL_BELOW } from './constants';
 import { shortDate, usd } from './format';
 import { PageHeader } from './PageHeader';
+import type { ProposedOpen as Open, ProposedSearch, ProposedShow as Show } from './nav';
 import { allPicked, destinationOf, exceptionsOf, isPicked, pick, pickAll, pickedCount, sendAll, sendOne, type Destination } from './review';
 import { closeOverlay, getState, openOverlay, setState, toast, toastError } from './store';
 import { categoryToken, flattenCategories, runsQuery, showPath, taxonomyQuery, type FlatCategory, type ItemCategory, type PromotePreview, type Run } from './taxonomy';
 import { ErrorNote, Hint, Keys, Modal, useBindings, usePageHandlers } from './ui';
 
-type Show = 'all' | 'moved' | 'doubtful';
-/** What the right side shows: a category of the run, the posts it leaves without one, or every doubtful post. */
-type Open = number | 'uncategorized' | 'doubtful';
-interface ProposedSearch {
-  run?: number;
-  show?: Show;
-  cat?: Open;
-  page?: number;
-}
 type Go = (patch: ProposedSearch) => void;
 
 const PAGE = 25;
@@ -71,13 +63,15 @@ function Summary({ run, active }: { run: Run; active?: Run }) {
 export function DiffBadge({ item }: { item: Item }) {
   const d = item.diff;
   if (!d || d.status === 'same') return null;
-  const text = d.status === 'moved' ? <>From {showPath(d.previous ?? [])}</> : d.status === 'added' ? <>Was uncategorized</> : <>Now uncategorized</>;
+  const was = showPath(d.previous ?? []);
+  const text = { moved: `From ${was}`, second: `Stays in ${was}`, added: 'Was uncategorized', removed: 'Now uncategorized' }[d.status];
   return <span className="w-fit max-w-full truncate rounded-sm bg-accent px-1.5 py-0.5 text-xs font-medium text-primary">{text}</span>;
 }
 
-const trialItems = (run: number, active: number, q: string, page: number, size = PAGE) => ({
-  queryKey: ['items', 'trial', run, q, page, size],
-  queryFn: () => api<ItemPage>(`/api/items?${new URLSearchParams({ q, run_id: String(run), diff_against: String(active), page: String(page), page_size: String(size) })}`),
+/** The run's posts beside the library as it is. `arrivedIn`: only what the run put in that category, which is what its +number counts. */
+const trialItems = (run: number, active: number, q: string, page: number, size = PAGE, arrivedIn?: number) => ({
+  queryKey: ['items', 'trial', run, q, page, size, arrivedIn],
+  queryFn: () => api<ItemPage>(`/api/items?${new URLSearchParams({ q, run_id: String(run), diff_against: String(active), page: String(page), page_size: String(size), ...(arrivedIn && { arrived_in: String(arrivedIn) }) })}`),
 });
 
 /** The post itself: enough to judge it, and a click shows all of it. */
@@ -156,23 +150,23 @@ function ReviewPane({ run, active, show, page, go, keys, category, onNext }: Pan
   const bindings = useBindings();
   const [picks, setPicks] = useState(() => allPicked());
   const [busy, setBusy] = useState(false);
-  const q = show === 'moved' ? `${categoryToken(category.path)} is:moved` : categoryToken(category.path);
-  const posts = useQuery({ ...trialItems(run.id, active, q, page), placeholderData: keepPreviousData });
+  const items = (at: number, size?: number) => trialItems(run.id, active, categoryToken(category.path), at, size, show === 'moved' ? category.id : undefined);
+  const posts = useQuery({ ...items(page), placeholderData: keepPreviousData });
   const total = posts.data?.total ?? 0;
   const picked = pickedCount(picks, total);
   const verdict = category.node.review;
   const name = category.path.at(-1);
   const inside = flattenCategories(category.node.children).length;
   const arrived = category.node.gained ?? 0;
-  /** Only a post that came from another category, which this run also has, can go back to it. */
-  const canGoBack = (i: Item) => i.diff?.status === 'moved' && i.diff.previous_stays;
+  /** Only a post that had a category, which this run also has, can go back to it. */
+  const canGoBack = (i: Item) => !!i.diff?.previous_stays;
 
   /** Every post of the view when "select all" is off; else the unticked ones are known already. The server settles who cannot go back. */
   async function unticked() {
     if (picks.all) return exceptionsOf(picks, [...picks.flipped].map((id) => ({ id, canGoBack: true })));
     const ids: number[] = [];
     for (let at = 1; ; at++) {
-      const found = await queryClient.fetchQuery(trialItems(run.id, active, q, at, ALL_PAGE));
+      const found = await queryClient.fetchQuery(items(at, ALL_PAGE));
       ids.push(...found.items.map((i) => i.id));
       if (at >= found.pages) break;
     }
@@ -255,7 +249,7 @@ function ReviewPane({ run, active, show, page, go, keys, category, onNext }: Pan
           <ErrorNote error={posts.error} retry={() => void posts.refetch()} />
         </div>
       ) : total === 0 ? (
-        <p className="border-t border-line px-4 py-8 text-sm text-ink-2">{show === 'moved' ? (category.node.lost ? `No post moves in. ${n(category.node.lost)} ${category.node.lost === 1 ? 'leaves' : 'leave'}, and ${category.node.lost === 1 ? 'is' : 'are'} listed where ${category.node.lost === 1 ? 'it goes' : 'they go'}.` : 'No post moves in.') : 'No posts in this category.'}</p>
+        <p className="border-t border-line px-4 py-8 text-sm text-ink-2">{show === 'moved' ? (category.node.lost ? `No post moves in, and ${n(category.node.lost)} ${category.node.lost === 1 ? 'leaves' : 'leave'}.` : 'No post moves in.') : 'No posts in this category.'}</p>
       ) : (
         <>
           {!verdict && (
@@ -452,11 +446,14 @@ function ByCategory({ run, active, show, cat, page, go }: { run: Run; active: nu
   if (query.error) return <ErrorNote error={query.error} retry={() => void query.refetch()} />;
   if (current == null) return <p className="rounded-lg border border-dashed border-line px-6 py-12 text-center text-sm text-ink-2">{show === 'moved' ? 'This run files every post where it already is.' : 'This run has no categories yet.'}</p>;
 
+  /** One column wide, a row leads to another screen. */
+  const opens = <ChevronRight size={16} aria-hidden className="shrink-0 text-ink-3 @min-[52rem]:hidden" />;
   const special = extra && (
     <li key={extra.open} className="border-b border-line last:border-b-0">
       <button aria-current={current === extra.open || undefined} onClick={() => go({ cat: extra.open })} className={cn('flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm max-lg:min-h-11', current === extra.open ? '@min-[52rem]:bg-accent' : 'hover:bg-sunken/60')}>
         <span className="min-w-0 flex-1 font-medium">{extra.label}</span>
         <span className="text-xs tabular-nums text-ink-3">{n(extra.count)}</span>
+        {opens}
       </button>
     </li>
   );
@@ -487,6 +484,7 @@ function ByCategory({ run, active, show, cat, page, go }: { run: Run; active: nu
                   ) : (
                     show === 'all' && <span className="w-12 shrink-0 text-right text-xs tabular-nums text-ink-3">{n(r.node.count)}</span>
                   )}
+                  {opens}
                 </button>
               </li>
             );
@@ -538,6 +536,7 @@ export function RunDialog({ kind, runId, name }: { kind: 'promote' | 'rollback';
             <>
               <ul className="space-y-1 text-sm">
                 {line(p.moved, 'post moves to another category', 'posts move to another category')}
+                {line(p.second_changed, 'post keeps its main category and gains or loses a second one', 'posts keep their main category and gain or lose a second one')}
                 {line(p.newly_placed, 'uncategorized post gets a category', 'uncategorized posts get a category')}
                 {line(p.no_longer_placed, 'post becomes uncategorized', 'posts become uncategorized')}
                 {line(p.decisions_kept, 'pin or ruling of yours is kept', 'pins and rulings of yours are kept')}
@@ -573,10 +572,10 @@ export function RunDialog({ kind, runId, name }: { kind: 'promote' | 'rollback';
 
 export function ProposedPage() {
   const navigate = useNavigate();
-  const search = useSearch({ strict: false }) as ProposedSearch;
+  const search = useSearch({ from: '/app/proposed' });
   const show = search.show ?? 'moved';
   // Another run, view or category starts at its first page.
-  const go: Go = (patch) => void navigate({ to: '/proposed', search: { ...search, page: undefined, ...patch } as never, resetScroll: patch.cat !== undefined && window.innerWidth < 960 });
+  const go: Go = (patch) => void navigate({ to: '/proposed', search: { ...search, page: undefined, ...patch }, resetScroll: patch.cat !== undefined && window.innerWidth < 960 });
   const runs = useQuery(runsQuery);
   const active = runs.data?.find((r) => r.status === 'active');
   const previous = runs.data?.find((r) => r.status === 'previous');

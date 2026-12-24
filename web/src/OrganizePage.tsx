@@ -270,13 +270,13 @@ const Nothing = ({ show }: { show: QuestionStatus }) => (
 
 export function OrganizePage() {
   const navigate = useNavigate();
-  const search = useSearch({ strict: false }) as { show?: QuestionStatus; question?: number };
-  const show = search.show && search.show in EMPTY ? search.show : 'open';
+  const search = useSearch({ from: '/app/organize' });
+  const show = search.show ?? 'open';
   // The other list stays while the next loads, for its counts only.
   const query = useQuery({ ...questionsQuery(show), placeholderData: keepPreviousData });
   const data = query.data;
   const questions = query.isPlaceholderData ? undefined : data?.questions;
-  const go = (to: QuestionStatus, question?: number) => void navigate({ to: '/organize', search: { show: to === 'open' ? undefined : to, question } as never });
+  const go = (to: QuestionStatus, question?: number) => void navigate({ to: '/organize', search: { show: to === 'open' ? undefined : to, question } });
   const openItem = (id: number) => void navigate({ to: '/', search: { item: id } });
   const count = { open: data?.open_count, answered: data?.answered_count, skipped: data?.skipped_count };
   const picked = show === 'open' ? undefined : questions?.find((q) => q.id === search.question);

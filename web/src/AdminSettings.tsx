@@ -364,12 +364,14 @@ interface ApiKey {
   provider?: string | null;
   model?: string | null;
 }
-/** The four keys the server knows, in the order shown, with what each one turns on. */
+/** The keys in the order shown, with what each one turns on. One the server knows and this list does not still gets a row. */
 const KEY_INFO: { name: string; label: string; unlocks: string }[] = [
   { name: 'voyage', label: 'Voyage', unlocks: 'Search by meaning, not only by the words in a post.' },
   { name: 'fastino', label: 'Fastino GLiDE', unlocks: 'Yes/no checks over many posts, and automatic labelling.' },
   { name: 'openai', label: 'OpenAI or another LLM', unlocks: 'Ask, summaries and image descriptions.' },
+  { name: 'gemini', label: 'Google Gemini', unlocks: 'Descriptions of short videos with nothing spoken, and checks over many posts when an agent picks it.' },
   { name: 'transcription', label: 'Transcription provider', unlocks: 'Transcripts of video and audio.' },
+  { name: 'typesafe', label: 'Typesafe', unlocks: 'Checks over many posts when an agent picks it.' },
 ];
 
 function KeyRow({ info, state, refresh }: { info: (typeof KEY_INFO)[number]; state: ApiKey | undefined; refresh: () => void }) {
@@ -442,7 +444,7 @@ export function ApiKeys() {
   if (!keys.data) return <Loading />;
   return (
     <ul className="divide-y divide-line">
-      {KEY_INFO.map((info) => (
+      {[...KEY_INFO, ...keys.data.filter((k) => !KEY_INFO.some((i) => i.name === k.name)).map((k) => ({ name: k.name, label: k.name, unlocks: '' }))].map((info) => (
         <KeyRow key={info.name} info={info} state={keys.data.find((k) => k.name === info.name)} refresh={refresh} />
       ))}
     </ul>
@@ -775,7 +777,7 @@ export function Export() {
       <p className="text-sm text-ink-2">Download everything, or only what a search finds. CSV and HTML open in other bookmark tools; JSON holds every field.</p>
       <label className="grid gap-1 text-sm font-medium">
         Only items matching (leave empty for everything)
-        <Input spellCheck={false} placeholder="A search, for example #AI/Agents saved:2026" value={q} onChange={(e) => setQ(e.target.value)} />
+        <Input spellCheck={false} placeholder="A search, for example category:AI/Agents saved:2026" value={q} onChange={(e) => setQ(e.target.value)} />
       </label>
       <div className="flex flex-wrap gap-2">
         {EXPORT_FORMATS.map((f) => (

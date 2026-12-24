@@ -175,8 +175,9 @@ function Sidebar({ rail }: { rail: boolean }) {
     { label: 'Pipeline console', icon: <Terminal size={15} />, count: null, active: location.pathname === '/console', action: 'go.console' },
   ];
 
-  // A counted view with nothing in it is left out (it comes back when it has items or is the one open). All, Uncategorized and Organize always show.
-  const shown = (m: (typeof main)[number]) => m.count !== 0 || m.active || m.label === 'All' || m.action === 'go.untagged' || m.action === 'go.organize';
+  // A counted view with nothing in it is left out (it comes back when it has items or is the one open). All, Uncategorized and Organize
+  // always show, and Proposed does while there is a run to roll back to: that page is where it is done.
+  const shown = (m: (typeof main)[number]) => m.count !== 0 || m.active || m.label === 'All' || m.action === 'go.untagged' || m.action === 'go.organize' || (m.action === 'go.proposed' && !!runs?.some((r) => r.status === 'previous'));
 
   async function signOut() {
     try {

@@ -2,6 +2,7 @@
 import type { AnyRouter } from '@tanstack/react-router';
 import { DEFAULT_SORT, MODES, PAGE_SIZES, VIEWS, type Mode, type View } from './constants';
 import { preferredPageSize, preferredView } from './prefs';
+import type { QuestionStatus } from './taxonomy';
 
 /** Everything a library view needs is in the URL, so reload and Back restore it. */
 export interface LibrarySearch {
@@ -35,6 +36,36 @@ export function validateLibrarySearch(raw: Record<string, unknown>): LibrarySear
     jq: raw.jq == null ? undefined : String(raw.jq),
   };
 }
+
+/** What /taxonomy, /organize and /proposed keep in the URL. As above: a value that means nothing is dropped. */
+export interface TaxonomySearch {
+  tab?: 'facets';
+  /** The open category or facet; `new` is the form for one. */
+  open?: number | 'new';
+}
+export const validateTaxonomySearch = (raw: Record<string, unknown>): TaxonomySearch => ({ tab: oneOf(['facets'], raw.tab), open: oneOf(['new'] as const, raw.open) ?? positive(raw.open) });
+
+export interface OrganizeSearch {
+  show?: QuestionStatus;
+  question?: number;
+}
+export const validateOrganizeSearch = (raw: Record<string, unknown>): OrganizeSearch => ({ show: oneOf(['open', 'answered', 'skipped'], raw.show), question: positive(raw.question) });
+
+export type ProposedShow = 'all' | 'moved' | 'doubtful';
+/** What the right side of /proposed shows: a category of the run, the posts it leaves without one, or every doubtful post. */
+export type ProposedOpen = number | 'uncategorized' | 'doubtful';
+export interface ProposedSearch {
+  run?: number;
+  show?: ProposedShow;
+  cat?: ProposedOpen;
+  page?: number;
+}
+export const validateProposedSearch = (raw: Record<string, unknown>): ProposedSearch => ({
+  run: positive(raw.run),
+  show: oneOf(['all', 'moved', 'doubtful'], raw.show),
+  cat: oneOf(['uncategorized', 'doubtful'] as const, raw.cat) ?? positive(raw.cat),
+  page: positive(raw.page),
+});
 
 export const withDefaults = (s: LibrarySearch) => ({
   ...s,
