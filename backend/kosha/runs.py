@@ -327,13 +327,13 @@ def _assignment_digest(session: Session, run_id: int) -> str:
 
 def _switch(session: Session, user_id: int, target: OrganizationRun, action: str, confirm: str | None) -> dict:
     """Make `target` the active run. Always a preview first: its token is bound
-    to both runs, to the target's taxonomy and filing, and to the owner's
-    rulings, so what is applied is what was shown."""
+    to both runs and what is filed in each, to the target's taxonomy, and to
+    the owner's rulings, so what is applied is what was shown."""
     lock_tree(session, user_id)
     now = pointer(session, user_id)
     active = now.active_run_id
     loaded = load(session, target)
-    digest = digest_of(action, active, target.id, _taxonomy_digest(loaded), _assignment_digest(session, target.id),
+    digest = digest_of(action, active, target.id, _taxonomy_digest(loaded), _assignment_digest(session, target.id), _assignment_digest(session, active),
                        decisions_version(session, user_id))
     confirmed = confirm_ok(user_id, digest, confirm)
     if confirm and not confirmed:

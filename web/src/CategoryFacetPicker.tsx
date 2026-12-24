@@ -8,21 +8,34 @@ import { Kbd } from '@/components/ui/kbd';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { change } from './actions';
-import { queryClient, type Item } from './api';
-import { closeOverlay, getState } from './store';
+import { api, type Item } from './api';
+import { closeOverlay } from './store';
 import { flattenCategories, showPath, taxonomyQuery } from './taxonomy';
-import { IS_MAC, Modal } from './ui';
+import { ErrorNote, IS_MAC, Modal } from './ui';
 
 type Role = 'primary' | 'secondary';
+interface Ticked {
+  roles: ReadonlyMap<number, Role>;
+  values: ReadonlySet<string>;
+}
+/** What a post is filed under now. A selection of several starts empty: the picker adds to each item. */
+const filingOf = (item?: Item): Ticked => ({
+  roles: new Map((item?.categories ?? []).map((c) => [c.category_id, c.role === 'primary' ? 'primary' : 'secondary'])),
+  values: new Set((item?.facets ?? []).map((f) => `${f.facet}/${f.value}`)),
+});
 
 export function CategoryFacetPicker({ ids }: { ids: number[] }) {
   const query = useQuery(taxonomyQuery());
   const taxonomy = query.data;
-  const items = ids.map((id) => getState().pageItems.get(id) ?? queryClient.getQueryData<Item>(['item', id])).filter((i): i is Item => !!i);
-  const one = ids.length === 1 ? (items[0] ?? null) : null;
-  // What the picker will save. A selection of several starts empty: it adds to each item.
-  const [roles, setRoles] = useState<Map<number, Role>>(() => new Map((one?.categories ?? []).map((c) => [c.category_id, c.role === 'primary' ? 'primary' : 'secondary'])));
-  const [values, setValues] = useState<Set<string>>(() => new Set((one?.facets ?? []).map((f) => `${f.facet}/${f.value}`)));
+  const single = ids.length === 1;
+  // Saving replaces a post's whole filing, so it starts from what the server has now: the list's copy may be older than its last filing.
+  const current = useQuery({ queryKey: ['item', ids[0], 'filing'], queryFn: () => api<Item>(`/api/items/${ids[0]}`), enabled: single, gcTime: 0 });
+  const loaded = !single || !!current.data;
+  // What the picker will save; null until something is ticked or unticked.
+  const [edited, setEdited] = useState<Ticked | null>(null);
+  const { roles, values } = edited ?? filingOf(current.data);
+  const setRoles = (next: Ticked['roles']) => setEdited({ roles: next, values });
+  const setValues = (next: Ticked['values']) => setEdited({ roles, values: next });
   const [text, setText] = useState('');
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
@@ -56,20 +69,20 @@ export function CategoryFacetPicker({ ids }: { ids: number[] }) {
   }
 
   // One post: what is ticked is the whole answer. Several: it is added to what each already has.
-  const ready = !!taxonomy && !saving && (!!one || roles.size + values.size > 0);
+  const ready = !!taxonomy && loaded && !saving && (single || roles.size + values.size > 0);
   async function save() {
     if (!ready) return;
     setSaving(true);
     const facets = taxonomy.facets.flatMap((f) => f.values.filter((v) => values.has(`${f.slug}/${v.slug}`)).map((v) => v.id));
-    const body = { ids, categories: [...roles].map(([id, role]) => ({ id, role })), facets, replace: !!one };
-    const done = await change('/api/items/filing', body, one ? 'Saved' : `Filed ${ids.length.toLocaleString()} posts`);
+    const body = { ids, categories: [...roles].map(([id, role]) => ({ id, role })), facets, replace: single };
+    const done = await change('/api/items/filing', body, single ? 'Saved' : `Filed ${ids.length.toLocaleString()} posts`);
     // A refusal keeps the picker open with everything still ticked.
     if (done) closeOverlay();
     else setSaving(false);
   }
 
-  const label = ids.length === 1 ? 'File this post' : `File ${ids.length.toLocaleString()} posts`;
-  const all = flattenCategories(taxonomy?.categories ?? []);
+  const label = single ? 'File this post' : `File ${ids.length.toLocaleString()} posts`;
+  const all = loaded ? flattenCategories(taxonomy?.categories ?? []) : [];
   // Ticked ones first, so what applies now is in view without scrolling.
   const rows = [...all.filter((c) => roles.has(c.id)), ...all.filter((c) => !roles.has(c.id))];
   const box = (on: boolean) => (
@@ -83,8 +96,15 @@ export function CategoryFacetPicker({ ids }: { ids: number[] }) {
         <h2 className="px-4 pt-3 font-semibold">{label}</h2>
         <CommandInput data-autofocus autoComplete="off" aria-label="Search categories and facets" placeholder="Search categories and facets" value={text} onValueChange={setText} />
         <CommandList className="max-h-[52dvh]">
-          {query.isPending && <Skeleton className="m-3 h-48" />}
-          <CommandEmpty>Nothing called “{text}”. New ones are made on the page Categories and facets.</CommandEmpty>
+          {current.error && !loaded ? (
+            <div className="p-3">
+              <ErrorNote error={current.error} retry={() => void current.refetch()} />
+            </div>
+          ) : query.isPending || !loaded ? (
+            <Skeleton className="m-3 h-48" />
+          ) : (
+            <CommandEmpty>Nothing called “{text}”. New ones are made on the page Categories and facets.</CommandEmpty>
+          )}
           <CommandGroup heading="Category">
             {rows.map((c) => {
               const role = roles.get(c.id);
@@ -108,7 +128,7 @@ export function CategoryFacetPicker({ ids }: { ids: number[] }) {
               );
             })}
           </CommandGroup>
-          {taxonomy?.facets.map((f) => (
+          {loaded && taxonomy?.facets.map((f) => (
             <CommandGroup key={f.id} heading={f.selection === 'single' ? `${f.name} (one)` : f.name}>
               {f.values.map((v) => (
                 <CommandItem key={v.id} value={`${f.name} ${v.name}`} onSelect={() => tick(f.slug, v.slug, f.selection === 'single')} className="max-sm:min-h-11 [&>svg:last-child]:hidden">

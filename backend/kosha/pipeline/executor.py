@@ -630,7 +630,7 @@ def _vectors(ctx: Ctx, ids: list[int]) -> tuple[list[int], np.ndarray]:
         "SELECT item_id, vector::real[] FROM item_embeddings WHERE model = :model AND item_id = ANY(:ids)"),
         {"model": DOC_MODEL, "ids": ids}).all())
     have = [i for i in ids if i in rows]
-    return have, np.array([rows[i] for i in have], dtype=np.float32).reshape(len(have), -1)
+    return have, np.array([rows[i] for i in have], dtype=np.float32)
 
 
 def _one_of(*allowed: str):

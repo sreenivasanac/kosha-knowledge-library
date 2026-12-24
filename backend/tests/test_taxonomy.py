@@ -332,7 +332,7 @@ def test_promote_and_roll_back_keep_every_ruling(client, session, user, items):
     assert again["run"] == trial and filed(client, two) == {"AI": ("primary", "agent")}
 
 
-@pytest.mark.parametrize("change", ["ruling", "filing", "tree", "pointer"])
+@pytest.mark.parametrize("change", ["ruling", "filing", "library", "tree", "pointer"])
 def test_a_promotion_applies_only_what_was_shown(client, session, user, items, change):
     category(client, "AI"), category(client, "Cooking")
     trial, other = (runs.start(session, user.id, n, "embedding").id for n in ("a", "b"))
@@ -341,6 +341,8 @@ def test_a_promotion_applies_only_what_was_shown(client, session, user, items, c
         decide(client, items[0], "AI", "rejected")  # nothing is filed there, so only the ruling itself is new
     elif change == "filing":
         agent_files(session, user, "AI", items[:1], run_id=trial)
+    elif change == "library":  # the counts shown compare the run with what the library holds
+        agent_files(session, user, "AI", items[:1])
     elif change == "tree":
         category(client, "New", run=trial)
     else:
@@ -683,6 +685,14 @@ def test_limits_and_rulings_hold_whatever_the_order(client, session, user, items
             assert len(rows) <= 2 and sum(r.role == "primary" for r in rows) == (1 if rows else 0)
             assert {s for s, d in rulings.items() if d == "pinned"} == {s for s, source in held.items() if source == "human"}
             assert not held.keys() & {s for s, d in rulings.items() if d == "rejected"}
+
+
+def test_a_value_is_deleted_only_through_its_own_facet(client):
+    one, two = (client.post("/api/taxonomy/facets", json={"name": n, "description": n, "values": [{"name": "x", "description": "x"}]}).json()
+                for n in ("One", "Two"))
+    value = two["values"][0]["id"]
+    assert client.delete(f"/api/taxonomy/facets/{one['id']}/values/{value}").status_code == 404
+    assert client.delete(f"/api/taxonomy/facets/{two['id']}/values/{value}").json()["values"] == []
 
 
 def test_facet_values_can_swap_names_and_lose_one(client, session, user, items):

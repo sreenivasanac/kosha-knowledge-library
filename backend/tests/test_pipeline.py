@@ -7,7 +7,8 @@ from constella.providers import Answer, JevError, Spend
 from constella.trace import RunTrace
 from constella.trace import writer as trace_writer
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import OperationalError
 
 from kosha import add_item as add_item_module
 from kosha import confirm as confirming
@@ -470,6 +471,13 @@ def test_a_round_keeps_the_second_categories_it_did_not_ask_about(session, user,
     assert noted == {surer: ["cat:Kitchen"], pinned: ["cat:AI/RAG"]}  # still worth a look
 
 
+def test_a_set_without_embeddings_says_so(session, user, lib, fake, filed):
+    session.execute(delete(ItemEmbedding))
+    session.commit()
+    assert "no item in the set has enough text and an embedding (jobs: embed)" in q(session, user, "all | score_labels shortlist 1")["text"]
+    assert "no item in the set has an embedding yet" in q(session, user, "all | groups")["text"]
+
+
 def test_score_labels_which_one_and_how_well(session, user, lib, fake, filed):
     one = q(session, user, "where from:ada,bob | score_labels kind choice targets categories")
     assert "placed 36 of 36" in one["text"] and "AI/RAG  30" in one["text"] and fake.asked == 36  # one question an item
@@ -560,6 +568,15 @@ def test_enrich_describe_asks_first_and_pays_once(session, user, lib, monkeypatc
     assert undo(done["batch_id"]) == 204
     session.expire_all()
     assert "A line about" not in jev.item_texts(session, user.id, [one])[one]
+
+
+def test_a_paid_line_that_cannot_be_cached_does_not_stop_the_call(user, monkeypatch):
+    """`describe` would raise, and the ledger would never hear of a batch the provider has billed."""
+    def down():
+        raise OperationalError("INSERT", {}, Exception("server closed the connection"))
+
+    monkeypatch.setattr(jev, "SessionLocal", down)
+    jev.PostgresEnrichCache(user.id).put_many({"k": "A line"})
 
 
 def test_enrich_annotate(session, user, lib):

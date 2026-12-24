@@ -244,7 +244,7 @@ def _category(prefix: str):
     """`#a/*` (only below a) has no equivalent and becomes a's whole subtree."""
     def replace(match: re.Match) -> str:
         path = match.group(1).strip('"').removesuffix('/*')
-        return f'{prefix}"{path}"' if ' ' in path else prefix + path
+        return f'{prefix}"{path}"' if re.search(r'[\s(),]', path) else prefix + path  # as search.query quotes one
     return replace
 
 

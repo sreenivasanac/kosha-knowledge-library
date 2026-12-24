@@ -134,6 +134,7 @@ def test_folder_page_without_folder_id_keeps_main_order():
 @pytest.mark.parametrize(("old", "new"), [
     ("#ai rerankers -#spam", "category:ai rerankers -category:spam"),
     ('#"Coding agents" (#=ai/rag OR primary:#ml/*)', 'category:"Coding agents" (=category:ai/rag OR category:ml)'),
+    ('#"Research(2026)" #"a,b"', 'category:"Research(2026)" category:"a,b"'),  # a bracket ends an unquoted term
     ("is:untagged tags:0 tagged-by:ai -tagged-by:human", "state:uncategorized state:uncategorized origin:classifier -origin:human"),
     ('tag-status:proposed folder:"To read" #ai', 'folder:"To read" category:ai'),
     # What is quoted, or a regex, is text to find and not a tag term.

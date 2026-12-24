@@ -15,7 +15,7 @@ from kosha.api.items import get_item
 from kosha.auth import current_user
 from kosha.db import get_session, lock_tree
 from kosha.items_query import state_condition
-from kosha.models import Category, HumanDecision, IntentQuestion, Item, ItemCategory, ItemFacet, OrganizationRun, User
+from kosha.models import Category, FacetValue, HumanDecision, IntentQuestion, Item, ItemCategory, ItemFacet, OrganizationRun, User
 from kosha.schemas import (
     BulkOut,
     CategoryIn,
@@ -200,6 +200,9 @@ def update_value(facet_id: int, value_id: int, body: FacetValueIn, run_id: int |
 def delete_value(facet_id: int, value_id: int, redirect_stable_id: str | None = None, run_id: int | None = None,
                  user: User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
     run = editable(session, user, run_id)
+    value = session.get(FacetValue, value_id)
+    if value is None or value.facet_id != facet_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such facet value")
     taxonomy.delete_values(session, run, [value_id], redirect_stable_id)
     return _facet_out(session, user, run, facet_id)
 

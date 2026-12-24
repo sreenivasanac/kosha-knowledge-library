@@ -16,6 +16,7 @@ built on (constella/agentic_development_docs/measurements_2026-11-21_jev.md):
   the layout, so an answer from one is never taken for the other's: an ad-hoc
   question uses `JEV_LAYOUT`, scoring against the taxonomy uses "item".
 """
+import logging
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ from constella.core import scoring_text
 from constella.providers import Answer, Spend
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from kosha.config import DECIDERS, DEFAULT_ACCEPT_CUTOFF, DEFAULT_DECIDER, SCORING_MIN_CHARS, SCORING_TOTAL_CHARS
@@ -36,6 +38,8 @@ from kosha.keys import get_key
 from kosha.models import EnrichCacheRow, OrganizationRun, ScoreCacheRow, SpendLedger
 from kosha.prefs import load_settings
 from kosha.search.text_sql import link_texts, media_gists
+
+log = logging.getLogger(__name__)
 
 # --- Tunables ---------------------------------------------------------------
 JEV_LAYOUT = "question"  # the question is the state, many items per request (about 2.5x cheaper than one request per item)
@@ -163,11 +167,14 @@ class PostgresEnrichCache:
     def put_many(self, lines) -> None:
         if not lines:
             return
-        with SessionLocal() as session:
-            session.execute(insert(EnrichCacheRow).values(
-                [{"user_id": self.user_id, "cache_key": k, "line": v, "model": self.model} for k, v in lines.items()]
-            ).on_conflict_do_nothing())
-            session.commit()
+        try:
+            with SessionLocal() as session:
+                session.execute(insert(EnrichCacheRow).values(
+                    [{"user_id": self.user_id, "cache_key": k, "line": v, "model": self.model} for k, v in lines.items()]
+                ).on_conflict_do_nothing())
+                session.commit()
+        except SQLAlchemyError:  # raised here, it would end `describe` before it reports what the provider has billed
+            log.exception("described lines were not cached")
 
 
 @dataclass
