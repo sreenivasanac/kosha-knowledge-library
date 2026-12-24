@@ -6,7 +6,7 @@ The design is in `../DESIGN.md` (sections 3 to 5) and `../docs/CAPTURE_CONTRACT.
 
 ## Run
 
-Needs Python 3.12 through `uv`, and Postgres 17 with the three extensions available.
+Needs Python 3.12 through `uv`, and Postgres 18 with the three extensions available (17 works too).
 
 Homebrew's `pgvector` 1.0.0 has no build for `postgresql@17`; there every statement with a vector fails with
 `could not access file "$libdir/vector"`. Build it once from source; existing databases stay as they are:
@@ -45,6 +45,7 @@ Read from the repo-root `.env` (never committed, never logged).
 | `KOSHA_TRACE_DIR` | Where the step-by-step record of each trial run is written. Default `../data/traces` |
 | `DEEPINFRA_API_KEY` | Optional: speech to text with Whisper large-v3-turbo on DeepInfra instead of OpenAI; see "Ask, media text and account" |
 | `KOSHA_COOKIE_SECURE` | Default `true` (cookie sent over HTTPS only). Set `false` for plain-http local use. |
+| `KOSHA_TRUSTED_PROXIES` | Reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed: addresses and networks (CIDR), separated by commas. Default `127.0.0.1`; `../docker-compose.yml` sets the private networks, where Docker's own addresses are. |
 | `KOSHA_DEV` | `true` serves `/api/docs` and `/api/openapi.json` without signing in. Default `false`. |
 | `KOSHA_X_ACCESS_TOKEN`, `KOSHA_X_USER_ID` | Optional, for the official X API sync |
 | `VOYAGE_API_KEY` | Embeddings for semantic search. Without it search is keyword-only. |
@@ -200,7 +201,7 @@ searches (`demo_query_vectors`); for any other text it falls back to keywords an
   or it gets 403. Requests with a bearer token are exempt, and so is `POST /api/auth/login`. The session cookie is
   `SameSite=Strict`.
 - Login is limited to 5 failed attempts a minute per client address (then 429); wrong invites, reset tokens and current passwords count too. `kosha serve` believes
-  `X-Forwarded-For` from `127.0.0.1` only, so behind nginx on the same machine the address is the real client's.
+  `X-Forwarded-For` from `KOSHA_TRUSTED_PROXIES` only, so behind nginx the address is the real client's.
   The limiter is in memory and per process; add one in nginx as well:
 
   ```nginx
@@ -400,8 +401,11 @@ whose parsing fails is still stored, with `captures.parse_error` set.
 
 ## Docker
 
-`Dockerfile` here and `../docker-compose.yml` (app, worker, Postgres with pgvector) are written but
-**not tested**: the machine they were written on has no Docker.
+`Dockerfile` here builds one image with this server and the web app; `../docker-compose.yml` runs it with Postgres 18. The
+container runs as uid 1000 and keeps its files in two volumes, `/data/media` and `/data/traces`. On every start it runs
+`kosha migrate` and `kosha create-admin`, then serves. Its health check asks `GET /api/public-config`, which reads the
+database, so a stopped database makes the app unhealthy after about a minute. Any command runs in it:
+`docker compose exec app kosha <command>`. See `../deploy/README.md` for a server, backups and upgrades.
 
 ## Credits
 
