@@ -25,6 +25,16 @@ uv run kosha demo-export --from-user you@example.com \
   --out ~/kosha-demo-bundle --queries /tmp/demo-queries.txt
 ```
 
+With Docker, run the same command in a container and mount the two paths. `--user` makes the bundle yours:
+
+```sh
+mkdir -p ~/kosha-demo-bundle
+docker compose run --rm --no-deps --user "$(id -u):$(id -g)" \
+  -v ~/kosha-demo-bundle:/data/out -v /tmp/demo-queries.txt:/data/queries.txt:ro \
+  app kosha demo-export --from-user you@example.com --categories "AI/RAG,Robotics" --limit 300 \
+  --out /data/out --queries /data/queries.txt
+```
+
 The command prints a summary (also saved as `SUMMARY.txt` in the bundle): totals, items per category and items per author.
 **Read it before you publish anything.** Open `bundle.json` if you want to check single items.
 
@@ -48,13 +58,18 @@ The command prints a summary (also saved as `SUMMARY.txt` in the bundle): totals
 
 ## 2. Set up the demo instance
 
-On the demo server, with its own Postgres database (see `deploy/README.md` for Postgres, nginx and systemd):
+The demo is a second folder with the same `docker-compose.yml`. Compose names the volumes after the folder, so the demo has
+its own Postgres and media. nginx and the certificate are in [deploy/README.md](../deploy/README.md).
+
+```sh
+git clone https://github.com/sreenivasanac/kosha-knowledge-library ~/apps/kosha-demo
+cd ~/apps/kosha-demo
+```
 
 ```sh
 # ~/apps/kosha-demo/.env  (mode 600)
-DATABASE_URL=postgresql+psycopg://kosha@localhost:5546/kosha_demo
 KOSHA_SECRET_KEY=<openssl rand -hex 32>          # not the key of your own instance
-KOSHA_MEDIA_DIR=/home/agent/apps/kosha-demo/media
+KOSHA_PORT=8051
 KOSHA_COOKIE_SECURE=true
 KOSHA_DEMO=true
 KOSHA_DEMO_EMAIL=demo@example.com
@@ -62,18 +77,24 @@ KOSHA_DEMO_PASSWORD=<any password; it is shown on the sign-in page>
 # No VOYAGE_API_KEY, FASTINO_API_KEY or OPENAI_API_KEY, and no KOSHA_ADMIN_* or KOSHA_API_TOKEN.
 ```
 
+Copy the bundle to `~/apps/kosha-demo/bundle` on the server (`rsync -az ~/kosha-demo-bundle/ server:apps/kosha-demo/bundle/`).
+The container reads it as uid 1000, so the files must be readable by others (`chmod -R a+rX bundle`). Then:
+
 ```sh
-rsync -az ~/kosha-demo-bundle/ server:apps/kosha-demo/bundle/
-cd ~/apps/kosha-demo/backend
-uv sync --no-dev
-uv run kosha migrate
-uv run kosha demo-load ../bundle        # creates the demo user and loads the bundle; needs an empty database
-uv run kosha serve --port 8051
+docker compose up -d --wait             # creates the schema
+docker compose run --rm --no-deps -v ~/apps/kosha-demo/bundle:/data/bundle:ro app \
+  kosha demo-load /data/bundle          # creates the demo user and loads the bundle; needs an empty database
 ```
 
+Without Docker: `uv run kosha migrate`, `uv run kosha demo-load ../bundle` and `uv run kosha serve --port 8051` in `backend/`,
+with `DATABASE_URL` and `KOSHA_MEDIA_DIR` in the `.env` as well.
+
 `demo-load` and `demo-reset` refuse to run unless `KOSHA_DEMO=true`, so neither can touch a normal instance by
-mistake. Leave the API keys out of the demo's `.env`: the server refuses every paid action anyway, and a key that is
-not there cannot be spent.
+mistake. `demo-reset` also refuses a database that has any account besides `KOSHA_DEMO_EMAIL`, in case the variable is set
+on a real library. To change the demo's email, empty the database and run `demo-load` again.
+
+Leave the API keys out of the demo's `.env`: the server refuses every paid action anyway, and a key that is not there
+cannot be spent.
 
 On your own instance, set `KOSHA_DEMO_URL=https://demo.example.com` (and `KOSHA_LANDING=true` if you want the
 landing page) so the web app can link to the demo.
@@ -93,10 +114,11 @@ Description=Reset the Kosha demo to its seed bundle
 [Service]
 Type=oneshot
 User=agent
-WorkingDirectory=/home/agent/apps/kosha-demo/backend
-EnvironmentFile=/home/agent/apps/kosha-demo/.env
-ExecStart=/home/agent/.local/bin/uv run --no-sync kosha demo-reset /home/agent/apps/kosha-demo/bundle
+ExecStart=/usr/bin/docker compose -f /home/agent/apps/kosha-demo/docker-compose.yml run --rm --no-deps -T -v /home/agent/apps/kosha-demo/bundle:/data/bundle:ro app kosha demo-reset /data/bundle
 ```
+
+Write the paths out in full (systemd does not expand `~`). The user must be allowed to use Docker. Without Docker, use
+`WorkingDirectory=…/kosha-demo/backend` and `ExecStart=/home/agent/.local/bin/uv run --no-sync kosha demo-reset ../bundle`.
 
 ```ini
 # /etc/systemd/system/kosha-demo-reset.timer
@@ -126,29 +148,19 @@ A bundle made when Kosha had tags is version 1, and the current server refuses i
 before you deploy the new version to the demo:
 
 ```sh
-uv run kosha demo-convert ~/kosha-demo-bundle ~/kosha-demo-bundle-v2
+mkdir -p ~/kosha-demo-bundle-v2
+docker compose run --rm --no-deps --user "$(id -u):$(id -g)" \
+  -v ~/kosha-demo-bundle:/data/in:ro -v ~/kosha-demo-bundle-v2:/data/out app kosha demo-convert /data/in /data/out
+# without Docker: uv run kosha demo-convert ~/kosha-demo-bundle ~/kosha-demo-bundle-v2
 ```
 
-It calls no model and costs nothing. Copy the new folder over the old one, then run `kosha migrate` and
-`kosha demo-reset`.
+It calls no model and costs nothing. Copy the new folder over the old one, start the new version (it updates the
+schema) and run `demo-reset` as above.
 
 ## 4. Limits to know
 
 - **Write limit.** The server allows 60 changing requests a minute per client address (`DEMO_WRITES_PER_MINUTE`),
-  counted in memory per process. Add one in nginx too:
-
-  ```nginx
-  # http { }
-  limit_req_zone $binary_remote_addr zone=kosha_demo:10m rate=60r/m;
-  # server { } of the demo
-  location /api/ {
-      limit_req zone=kosha_demo burst=30 nodelay;
-      proxy_set_header X-Forwarded-For $remote_addr;
-      proxy_set_header X-Forwarded-Proto $scheme;
-      proxy_pass http://127.0.0.1:8051;
-  }
-  ```
-
+  counted in memory per process. The nginx site in [deploy/README.md](../deploy/README.md) limits all requests as well.
 - **Search by meaning** works for the suggested searches only (matched without regard to case). Any other text is
   answered by keyword search, and the response says so (`notice: "demo_keyword_only"`). "More like this"
   (`similar:<id>`) and `groups` use the stored item embeddings and work for every item.

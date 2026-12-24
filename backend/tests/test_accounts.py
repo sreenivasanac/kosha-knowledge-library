@@ -7,7 +7,7 @@ from decimal import Decimal
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from typer.testing import CliRunner
 
 from kosha import auth, demo, keys, runs
@@ -36,7 +36,7 @@ from kosha.search import embeddings
 from kosha.search.embeddings import DOC_MODEL, QUERY_MODEL, EmbeddingError
 from kosha.sync.x_api import sync_bookmarks
 from tests.conftest import API_TOKEN
-from tests.helpers import category, decide, facet, filed, tree
+from tests.helpers import COMPOSE_PROXIES, category, decide, facet, filed, proxied, tree
 from tests.xfix import bookmarks_page, envelope
 
 CSRF = {CSRF_HEADER: CSRF_HEADER_VALUE}
@@ -487,6 +487,10 @@ def test_demo_limits_writes_per_address(user, demo_mode, monkeypatch):
     codes = [visitor.post("/api/search/parse", json={"q": "x"}).status_code for _ in range(5)]
     assert codes[:3] == [401, 401, 401] and codes[3:] == [429, 429]
     assert visitor.get("/api/public-config").status_code == 200  # reads are not limited
+    demo._writes.clear()
+    assert [proxied(COMPOSE_PROXIES).post("/api/search/parse", json={"q": "x"}, headers={"X-Forwarded-For": address}).status_code
+            for address in ["203.0.113.1"] * 4 + ["203.0.113.2"]] == [401, 401, 401, 429, 401]  # each visitor behind the proxy has their own limit
+    demo._writes.clear()
 
 
 def test_demo_export_gives_each_post_one_main_category(client, user, session, tmp_path):
@@ -615,6 +619,13 @@ def test_demo_bundle_export_load_reset(client, user, session, tmp_path, monkeypa
     refused = CliRunner().invoke(cli, ["demo-load", str(out)])
     assert refused.exit_code == 1 and "already has users" in refused.output
     session.close()
+    # The demo switched on over a real library (the wrong .env, or the wrong database): the reset empties nothing.
+    refused = CliRunner().invoke(cli, ["demo-reset", str(out)])
+    assert refused.exit_code == 1 and "another account" in refused.output and "admin@example.test" not in refused.output
+    session.expire_all()
+    assert session.scalar(select(func.count()).select_from(Item)) == 7 and session.scalar(select(User.email)) == "admin@example.test"
+    session.execute(delete(User))
+    session.commit()
     done = CliRunner().invoke(cli, ["demo-reset", str(out)])
     assert done.exit_code == 0 and "items=3" in done.output, done.output
     embeddings._query_cache.clear()

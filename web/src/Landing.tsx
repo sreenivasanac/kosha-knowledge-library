@@ -26,7 +26,7 @@ const MCP_COMMAND = 'claude mcp add --transport http kosha \\\n  https://your-se
 const PIPELINE = 'where state:uncategorized\n| hybrid "retrieval augmented generation" | head 200\n| jev "Is this post about retrieval-augmented generation (RAG)?" >= 0.9\n| label "AI/RAG & Search"';
 /** What the server answers when a write is larger than it applies without asking. */
 const PIPELINE_REPLY = '37 items match. More than 25, so nothing is written yet.\nsample: 5 rows (author, summary:60)\nconfirm: run again with token k7f2 to file all 37';
-const QUICK_START = `git clone ${REPO_URL}\ncd kosha-knowledge-library\ncp .env.example .env     # set the three required values\ndocker compose up -d`;
+const QUICK_START = `git clone ${REPO_URL}\ncd kosha-knowledge-library\ncp .env.example .env\n# set KOSHA_SECRET_KEY in .env\ndocker compose up -d`;
 
 /** The keys the Keyboard block shows, by their ids in the keymap registry. */
 const LANDING_KEYS = ['move.next', 'move.prev', 'item.open', 'item.tag', 'select.toggle', 'item.archive', 'item.star', 'undo', 'search.focus', 'palette.open', 'go.untagged', 'help'];

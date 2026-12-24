@@ -9,13 +9,13 @@ from sqlalchemy import select
 
 from kosha import auth
 from kosha.app import app, create_app
-from kosha.config import BACKEND_DIR, CSRF_HEADER, CSRF_HEADER_VALUE, LOGIN_MAX_FAILURES, MAX_BODY_BYTES, get_settings
+from kosha.config import BACKEND_DIR, CSRF_HEADER, CSRF_HEADER_VALUE, LOGIN_MAX_FAILURES, MAX_BODY_BYTES, REPO_ROOT, get_settings
 from kosha.media import _download, allowed_url
 from kosha.models import DeletedItem, Item, ItemMedia, Setting, User
 from kosha.parsers.x_graphql import parse_timeline
 from kosha.search.query import parse
 from kosha.sync.scheduler import run_due
-from tests.helpers import category, filed
+from tests.helpers import COMPOSE_PROXIES, category, filed, proxied
 from tests.xfix import NOV_10, entry, envelope, sort_index, timeline, tweet
 
 LOGIN = {"email": "admin@example.test", "password": "test-password"}
@@ -229,14 +229,52 @@ def test_request_sessions_have_a_statement_timeout(user):
         assert batch.execute(text("SHOW statement_timeout")).scalar() == "0"  # CLI and background jobs are not cut off
 
 
-def test_serve_trusts_forwarding_headers_from_this_machine_only(monkeypatch):
+def test_serve_believes_forwarding_headers_from_the_configured_proxies(monkeypatch):
     import uvicorn
 
     from kosha import cli
+    from kosha.config import Settings
     from kosha.sync import scheduler
 
     seen = {}
     monkeypatch.setattr(scheduler, "start_scheduler", lambda: None)
     monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: seen.update(kwargs))
-    cli.serve(host="127.0.0.1", port=8000, reload=False)
-    assert seen["proxy_headers"] is True and seen["forwarded_allow_ips"] == "127.0.0.1"
+    assert Settings.model_fields["kosha_trusted_proxies"].default == "127.0.0.1"  # this machine only, unless told otherwise
+    for value in ("127.0.0.1", COMPOSE_PROXIES):
+        monkeypatch.setattr(get_settings(), "kosha_trusted_proxies", value)
+        cli.serve(host="127.0.0.1", port=8000, reload=False)
+        assert seen["proxy_headers"] is True and seen["forwarded_allow_ips"] == value
+
+
+def test_compose_trusts_docker_networks_and_publishes_to_this_machine_only():
+    """The wide trust list is safe only while the port is not open to the network."""
+    compose = (REPO_ROOT / "docker-compose.yml").read_text()
+    assert "${KOSHA_TRUSTED_PROXIES:-" + COMPOSE_PROXIES + "}" in compose
+    assert '"127.0.0.1:${KOSHA_PORT:-8080}:8000"' in compose
+
+
+def _sign_in(client, address: str, password: str = "nope") -> int:
+    return client.post("/api/auth/login", json={**LOGIN, "password": password}, headers={"X-Forwarded-For": address}).status_code
+
+
+def test_each_client_behind_a_trusted_proxy_has_its_own_login_limit(user):
+    auth._login_failures.clear()
+    nginx = proxied(COMPOSE_PROXIES)
+    assert [_sign_in(nginx, "203.0.113.1") for _ in range(LOGIN_MAX_FAILURES + 1)] == [401] * LOGIN_MAX_FAILURES + [429]
+    assert _sign_in(nginx, "203.0.113.2", LOGIN["password"]) == 200
+    # A peer that is not trusted cannot pick its own address, so changing the header does not get it past the limit.
+    auth._login_failures.clear()
+    stranger = proxied("127.0.0.1")
+    assert [_sign_in(stranger, f"203.0.113.{n}") for n in range(LOGIN_MAX_FAILURES + 1)] == [401] * LOGIN_MAX_FAILURES + [429]
+    auth._login_failures.clear()
+
+
+@pytest.mark.parametrize("trusted, scheme", [(COMPOSE_PROXIES, "https"), ("127.0.0.1", "http")])
+def test_links_the_admin_sends_keep_the_proxys_https(user, trusted, scheme):
+    auth._login_failures.clear()
+    admin = proxied(trusted, headers={CSRF_HEADER: CSRF_HEADER_VALUE, "X-Forwarded-Proto": "https", "Host": "kosha.example.test"})
+    signed_in = admin.post("/api/auth/login", json=LOGIN)
+    admin.headers["Cookie"] = signed_in.headers["set-cookie"].split(";")[0]  # the test client keeps no Secure cookie over http
+    invite = admin.post("/api/admin/invites", json={}).json()["url"]
+    reset = admin.post(f"/api/admin/users/{user.id}/reset-link").json()["url"]
+    assert invite.startswith(f"{scheme}://kosha.example.test/signup?") and reset.startswith(f"{scheme}://kosha.example.test/reset?")

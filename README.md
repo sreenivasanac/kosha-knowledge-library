@@ -39,6 +39,54 @@ Each person on a server has their own library. It is under construction: it work
 - **Spending caps.** Every paid call is recorded. There is a monthly cap for the X API, for the classifier and for LLM calls.
 - **MCP server.** Seven tools (`query`, `taxonomy`, `intent`, `edit_item`, `add_item`, `jobs`, `runs`) at `/mcp`.
 
+## Quick start
+
+You need Docker with Compose, and Chrome 111 or later for the extension.
+
+```sh
+git clone https://github.com/sreenivasanac/kosha-knowledge-library
+cd kosha-knowledge-library
+sed "s/^KOSHA_SECRET_KEY=$/KOSHA_SECRET_KEY=$(openssl rand -hex 32)/" .env.example > .env
+docker compose up -d
+```
+
+The `sed` line copies the example settings with a new secret key filled in. Open `http://localhost:8080` and create the admin account. Two containers run: Postgres 18 with pgvector, and the app with the API, the MCP endpoint and the web app. Compose pulls the app's image, or builds it from the source when no image is published yet, which takes a few minutes. No API key is needed: without one, search is by keyword, and Ask, Jev and media text are off. [.env.example](.env.example) says which key turns on what; an admin can also save keys in Settings.
+
+**Add the extension.** It needs Node with [`pnpm`](https://pnpm.io/) to build:
+
+```sh
+cd extension
+pnpm install
+pnpm build
+```
+
+In `chrome://extensions`, turn on Developer mode, press "Load unpacked" and choose `extension/dist`. Create an API token in Kosha under Settings. Open the extension's popup, enter `http://localhost:8080` and the token, and press "Test connection". Details are in [extension/README.md](extension/README.md).
+
+**Connect an MCP client**, with a token from Settings in place of `<token>`:
+
+```sh
+claude mcp add --transport http kosha http://localhost:8080/mcp --header "Authorization: Bearer <token>"
+```
+
+The tools and the pipeline grammar are in [docs/MCP.md](docs/MCP.md).
+
+**Day to day:**
+
+```sh
+docker compose logs -f app                               # the server log
+docker compose exec app kosha summarize                  # any `kosha` command (see backend/README.md)
+docker compose exec app kosha embed                      # semantic search for what you captured (paid, needs VOYAGE_API_KEY)
+git pull && docker compose pull && docker compose up -d  # upgrade; back up first
+docker compose up -d --build                             # build from the source instead of pulling
+docker compose down                                      # stop; the data stays
+docker compose down -v                                   # stop and delete the database and the media
+```
+
+- `docker compose pull` stops with an error until the first release is published; until then upgrade with `git pull && docker compose up -d --build`. `KOSHA_VERSION` in `.env` pins a release; check out the same tag (`git checkout v0.1.0`) so that `docker-compose.yml` matches it.
+- The data is in three volumes named after the folder: `<folder>_pgdata` (the database), `<folder>_media` and `<folder>_traces`. [deploy/README.md](deploy/README.md) has the backup and restore commands.
+- **Coming from an earlier Compose setup (Postgres 17)?** Run `echo "COMPOSE_PROJECT_NAME=kosha" >> .env` before you start the new version. The project used to be called `kosha` in every folder; without this line Compose makes new, empty volumes and Kosha shows the setup screen, with your data still in `kosha_pgdata`. With it, Postgres 18 refuses to start on the old files and leaves them as they were. [This section](deploy/README.md#6-from-postgres-17-to-18) then moves the data.
+- The app listens on this machine only. Set `KOSHA_PORT` in `.env` for another port. To reach it from elsewhere, follow [deploy/README.md](deploy/README.md): nginx with HTTPS, and a public demo beside your own instance if you want one.
+
 ## Architecture
 
 ```
@@ -54,6 +102,7 @@ MCP client ───────── /mcp ───────▶ │        
 - `web/`: React, TypeScript, Vite, Tailwind, shadcn/ui components on Base UI. Its look is specified in [web/DESIGN.md](web/DESIGN.md).
 - `extension/`: a Chrome extension (Manifest V3), TypeScript.
 - `docs/`: [product plan](docs/DESIGN.md), [search design](docs/SEARCH_DESIGN.md), [capture contract](docs/CAPTURE_CONTRACT.md), [MCP](docs/MCP.md), [running a demo](docs/DEMO.md).
+- `deploy/`: [running it on a server](deploy/README.md) with Docker Compose and nginx.
 
 ## Accounts
 
@@ -85,11 +134,11 @@ With a DeepInfra key set, transcripts use Whisper large-v3-turbo there by defaul
 
 A demo is a separate instance with its own database, one published account and a nightly reset. Sign-up, tokens, captures, paid AI calls, permanent delete and the admin pages are refused there. [docs/DEMO.md](docs/DEMO.md) says how to build and run one. Set `KOSHA_DEMO_URL` on your main instance to link the demo from the landing page.
 
-## Quick start
+## Local development without Docker
 
-You need Postgres 17 with the `vector` (pgvector), `pg_trgm` and `ltree` extensions available, [`uv`](https://docs.astral.sh/uv/), Node with [`pnpm`](https://pnpm.io/), and Chrome 111 or later. `ffmpeg` is needed only for video transcripts.
+You need Postgres 18 with the `vector` (pgvector), `pg_trgm` and `ltree` extensions available, [`uv`](https://docs.astral.sh/uv/), and Node with [`pnpm`](https://pnpm.io/). `ffmpeg` is needed only for video transcripts.
 
-1. **Database.** Create a database named `kosha`. The `pgvector/pgvector:pg17` Docker image has all three extensions.
+1. **Database.** Create a database named `kosha`. The `pgvector/pgvector:pg18` Docker image has all three extensions.
 
 2. **Environment.** Create `.env` in the repository root. It is never committed.
 
@@ -137,49 +186,11 @@ You need Postgres 17 with the `vector` (pgvector), `pg_trgm` and `ltree` extensi
 
    Open `http://127.0.0.1:8000` and sign in, or create the admin account on the setup screen. For work on the web app, run `pnpm dev` in `web/` instead and open `http://localhost:5173`.
 
-6. **Extension.**
-
-   ```sh
-   cd extension
-   pnpm install
-   pnpm build
-   ```
-
-   In `chrome://extensions`, turn on Developer mode, press "Load unpacked" and choose `extension/dist`. Open the extension's popup, enter the server URL and the API token, and press "Test connection". Details are in [extension/README.md](extension/README.md).
+6. **Extension and MCP.** As in the quick start, with `http://127.0.0.1:8000` as the server.
 
 7. **After the first captures.** `uv run kosha summarize`, then `uv run kosha embed` (paid, needs `VOYAGE_API_KEY`) to make semantic search work.
 
-8. **MCP client.** With the server running:
-
-   ```sh
-   claude mcp add --transport http kosha http://127.0.0.1:8000/mcp --header "Authorization: Bearer $KOSHA_API_TOKEN"
-   ```
-
-   The tools and the pipeline grammar are in [docs/MCP.md](docs/MCP.md).
-
-## Run with Docker
-
-The quickest way to try Kosha: Docker with Compose is all you need. It runs two containers, Postgres with pgvector and the app (the API, the MCP endpoint and the built web app).
-
-```sh
-git clone <this repository> kosha && cd kosha
-cp .env.example .env        # set KOSHA_SECRET_KEY (KOSHA_ADMIN_EMAIL and KOSHA_ADMIN_PASSWORD are optional)
-docker compose up -d        # the first build takes a minute or two
-```
-
-Open `http://localhost:8080`. With `KOSHA_ADMIN_EMAIL` and `KOSHA_ADMIN_PASSWORD` set in `.env`, sign in with them: the account is created on every start, so changing the password in `.env` and running `docker compose up -d` again updates it. Without them, the first visitor gets the setup screen and creates the admin account there. The schema is created on every start. No API key is needed: without them search is keyword-only, and Ask, Jev and media text are unavailable (`.env.example` says which key turns on what).
-
-```sh
-docker compose logs -f app                 # the server log
-docker compose exec app kosha summarize    # any `kosha` command (see backend/README.md)
-docker compose up -d --build               # after pulling new code
-docker compose down                        # stop; the data stays
-docker compose down -v                     # stop and delete the database and the media
-```
-
-- The data lives in two named volumes: `kosha_pgdata` (the database) and `kosha_media` (stored media).
-- The app listens on this machine only (`127.0.0.1:8080`); set `KOSHA_PORT` in `.env` for another port. To reach it from elsewhere, put a reverse proxy with HTTPS in front and set `KOSHA_COOKIE_SECURE=true` ([deploy/](deploy/README.md) has an nginx example).
-- For the extension and MCP clients, the server URL is `http://localhost:8080` and the token is `KOSHA_API_TOKEN` from `.env`.
+8. **Tests.** `uv run pytest` in `backend/` (it needs `TEST_DATABASE_URL`, a database named `kosha_test`), `pnpm test` in `web/` and `extension/`.
 
 ## How capture works, and its risks
 

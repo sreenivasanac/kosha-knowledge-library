@@ -1,18 +1,23 @@
 # Kosha: the app (API server + web app, one container) and Postgres with pgvector.
 #   cp .env.example .env   # then set KOSHA_SECRET_KEY
 #   docker compose up -d   # http://localhost:8080
-name: kosha
+# The project name, and so the volumes' names, come from this folder's name: a second
+# instance in another folder (a demo, say) gets its own database and media (deploy/README.md).
 
 services:
   db:
-    image: pgvector/pgvector:pg17  # has vector, pg_trgm and ltree; the first migration enables them
+    image: pgvector/pgvector:pg18  # has vector, pg_trgm and ltree; the first migration enables them
     # Reachable only from the app container (no host port), so a fixed password is enough.
     environment:
       POSTGRES_USER: kosha
       POSTGRES_PASSWORD: kosha
       POSTGRES_DB: kosha
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # Postgres 18 keeps its data in 18/docker below this folder. A volume from Postgres 17 is
+      # refused at start, not overwritten. An earlier setup finds its volumes only with
+      # COMPOSE_PROJECT_NAME=kosha in .env (this file used to fix that name); without it the
+      # new ones are empty. deploy/README.md, section 6, says how to move the data.
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U kosha -d kosha"]
       interval: 5s
@@ -21,6 +26,8 @@ services:
     restart: unless-stopped
 
   app:
+    # Pulled when it is published, built from this folder otherwise; `up -d --build` always builds.
+    image: ghcr.io/sreenivasanac/kosha-knowledge-library:${KOSHA_VERSION:-latest}
     build:
       context: .
       dockerfile: backend/Dockerfile
@@ -29,6 +36,10 @@ services:
       DATABASE_URL: postgresql+psycopg://kosha:kosha@db:5432/kosha
       KOSHA_MEDIA_DIR: /data/media
       KOSHA_TRACE_DIR: /data/traces
+      # A reverse proxy on the host reaches the container from Docker's own network, so its
+      # forwarding headers are believed from private addresses. Safe while the port below is
+      # open to this machine only.
+      KOSHA_TRUSTED_PROXIES: ${KOSHA_TRUSTED_PROXIES:-127.0.0.1,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
       # Fail with a clear message instead of starting half-configured.
       KOSHA_SECRET_KEY: ${KOSHA_SECRET_KEY:?set KOSHA_SECRET_KEY in .env}
       # KOSHA_ADMIN_EMAIL / KOSHA_ADMIN_PASSWORD are optional (read from .env when set):
@@ -43,7 +54,8 @@ services:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/')"]
+      # Open to anyone and reads the database, so it fails when either the server or Postgres is down.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/public-config', timeout=4)"]
       interval: 10s
       timeout: 5s
       retries: 6
