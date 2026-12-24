@@ -1,5 +1,7 @@
 """The pipeline: parser, every stage, Jev (a fake), write safety, label runs,
 the routes and the MCP endpoint, on a small seeded library."""
+import base64
+import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -307,17 +309,26 @@ def test_summaries(session, user, lib):
 
 
 def test_groups_and_drill_down(session, user, lib):
+    """`k` is a target for Leiden, not a limit, so the number of groups is read
+    from the reply. What must hold: every item is in exactly one group."""
     category(session, user, "Robots", "Robot hardware builds.")
+
+    def grouped(result, prefix) -> dict[str, set[int]]:
+        last = int(re.search(rf"saved @{re.escape(prefix)}1\.\.@{re.escape(prefix)}(\d+)", result["text"])[1])
+        sets = {f"{prefix}{n}": session.scalar(select(ResultSet.item_ids).where(ResultSet.name == f"{prefix}{n}")) for n in range(1, last + 1)}
+        assert all(re.search(rf"@{re.escape(name)}  n={len(ids)}\b", result["text"]) and len(ids) == len(set(ids)) for name, ids in sets.items())
+        return {name: set(ids) for name, ids in sets.items()}
+
     result = q(session, user, "all | groups 3 as t viz")
-    text = result["text"]
-    assert "@t1  n=30" in text and "@t2  n=6" in text and "@t3  n=4" in text
-    card = text[text.index("@t2  n=6"):text.index("@t3  n=4")]
+    text, first = result["text"], grouped(result, "t")
+    assert sum(map(len, first.values())) == lib["all"] == len(set().union(*first.values()))
+    robots = next(name for name, ids in first.items() if lib["robot"][0] in ids)
+    assert first[robots] == set(lib["robot"])
+    card = text[text.index(f"@{robots}  n="):].split("\n@t")[0]
     assert "servo" in card and "author: @bob" in card and "closest=Robots" in card  # its terms, its authors, its closest category
-    import base64
     assert base64.b64decode(result["image"]).startswith(b"\x89PNG")
-    assert set(session.scalar(select(ResultSet.item_ids).where(ResultSet.name == "t2"))) == set(lib["robot"])
-    second = q(session, user, "@t1 | groups 2 as t1.")
-    assert "@t1.1  n=" in second["text"] and q(session, user, "@t1.1 | count")["n"] + q(session, user, "@t1.2 | count")["n"] == N_RAG
+    second = grouped(q(session, user, "@t1 | groups 2 as t1."), "t1.")
+    assert len(second) > 1 and sum(map(len, second.values())) == len(first["t1"]) and set().union(*second.values()) == first["t1"]
     # Too few for a map: the groups are still there, and a line says why there is no picture.
     few = q(session, user, "where from:cy | groups 1 viz")
     assert few["image"] is None and "viz: no map" in few["text"] and "@g1  n=4" in few["text"]

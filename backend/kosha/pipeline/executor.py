@@ -113,8 +113,9 @@ JUDGE (paid, cached; the model reads the first 2,000 characters of each item, li
 COMBINE      union @a | intersect @a | except @a
 SUMMARISE    count | count by author|domain|category|facet|state|origin|folder|month|year|source|type|lang [top N]
   stats [likes|views|len|duration|p] | terms [N] (stems distinctive to this set)
-  groups [k] [as prefix] [viz] (embedding groups saved as @prefix1.. with a card each: size, tightness, terms, top authors and
-  domains, closest category, typical and edge samples; viz adds a map as a picture)
+  groups [k] [as prefix] [viz] (embedding groups found with Leiden, saved as @prefix1..@prefixN with a card each: size, tightness,
+  terms, top authors and domains, closest category, typical and edge samples; k is a target, not a limit: the stage trace says how
+  many there are; viz adds a map as a picture)
 SHOW         show id author date summary:80 body:200 title categories facets state folder domain url agent_note score p
              (categories: * main, ! pinned by the owner)
              also media:300 (what the pictures and videos say), body_en:500 (the English translation of a post in another language)

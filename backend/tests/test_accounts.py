@@ -36,7 +36,7 @@ from kosha.search import embeddings
 from kosha.search.embeddings import DOC_MODEL, QUERY_MODEL, EmbeddingError
 from kosha.sync.x_api import sync_bookmarks
 from tests.conftest import API_TOKEN
-from tests.helpers import category, decide, facet, tree
+from tests.helpers import category, decide, facet, filed, tree
 from tests.xfix import bookmarks_page, envelope
 
 CSRF = {CSRF_HEADER: CSRF_HEADER_VALUE}
@@ -507,6 +507,60 @@ def test_demo_export_gives_each_post_one_main_category(client, user, session, tm
 
     assert roles("Main", "Side", "Extra") == {"Main": "primary", "Side": "secondary", "Extra": "other"}
     assert roles("Side", "Extra") == {"Side": "primary", "Extra": "other"}  # the main one stayed behind
+
+
+# {path: tag id} of a bundle from before categories, and where every tenth of its 60 posts is filed.
+V1_TAGS = {"AI": 1, "AI/RAG": 2, "AI/Agents": 3, "AI/Agents/Memory": 4, "Art": 5, "Art/Painting": 6, "Robotics": 7}
+V1_TENTHS = {10: "AI", 20: "AI/RAG", 30: "AI/Agents/Memory", 40: "Art/Painting", 50: "Robotics", 60: "AI/RAG"}
+
+
+def v1_bundle() -> dict:
+    items = [{**dict.fromkeys(demo.ITEM_COLUMNS), "id": n, "seq": n, "source": "x", "source_id": str(n), "is_saved": True, "saved_order": n,
+              "captured_at": "2026-12-01T00:00:00+00:00", "content_types": ["text"], "url": f"https://example.test/{n}", "body": f"Invented post {n}",
+              "summary_status": "pending"} for n in range(1, 61)]
+    tags = [{"id": i, "parent_id": V1_TAGS.get(path.rpartition("/")[0]), "name": path.rpartition("/")[2], "description": None, "color": None, "sort": 0}
+            for path, i in V1_TAGS.items()]
+    filed = [{"item_id": n, "tag_id": V1_TAGS[V1_TENTHS[n]] if n in V1_TENTHS else n % len(V1_TAGS) + 1, "role": "primary",
+              "attached_by": "agent", "confidence": 0.9} for n in range(1, 61)]
+    return {"version": 1, "items": items, "tags": tags, "item_tags": filed,
+            **{k: [] for k in ("media", "links", "relations", "embeddings", "query_vectors", "queries")}}
+
+
+def test_demo_has_unplaced_posts_to_file_with_one_click(session, demo_mode, tmp_path):
+    old, new = tmp_path / "v1", tmp_path / "v2"
+    old.mkdir()
+    (old / "bundle.json").write_text(json.dumps(v1_bundle()))
+    assert CliRunner().invoke(cli, ["demo-convert", str(old), str(new)]).exit_code == 0
+    assert CliRunner().invoke(cli, ["demo-reset", str(new)]).exit_code == 0
+    visitor = browser({"email": "demo@example.test", "password": "demo-password"})
+
+    def uncategorized() -> dict:
+        found = visitor.get("/api/items", params={"q": "state:uncategorized"}).json()["items"]
+        assert visitor.get("/api/taxonomy").json()["uncategorized_count"] == len(found)
+        return {int(i["source_id"]): i for i in found}
+
+    posts = uncategorized()
+    assert all(i["categories"] == [] and i["facets"] == [] and i["eval_state"]["disposition"] == "unplaced" for i in posts.values())
+    # The nearest first: its own category, those beside it, those of the same branch, any other; never one above or beneath its own.
+    assert {n: [("/".join(m["path"]), m["score"]) for m in i["eval_state"]["near_misses"]] for n, i in posts.items()} == {
+        10: [("AI", 0.74), ("Art", 0.58), ("Robotics", 0.41)],
+        20: [("AI/RAG", 0.74), ("AI/Agents", 0.58), ("AI/Agents/Memory", 0.41)],
+        30: [("AI/Agents/Memory", 0.74), ("AI/RAG", 0.58), ("Art", 0.41)],
+        40: [("Art/Painting", 0.74), ("AI", 0.58), ("AI/Agents", 0.41)],
+        50: [("Robotics", 0.74), ("AI", 0.58), ("Art", 0.41)]}
+    # The sixth unsorted post keeps its facets: it has no category, and is not in Uncategorized.
+    [faceted] = visitor.get("/api/items", params={"q": "state:facet_only"}).json()["items"]
+    assert faceted["source_id"] == "60" and len(faceted["facets"]) == 2 and len(faceted["eval_state"]["near_misses"]) == 3
+
+    # One click files it, Undo brings it back, and so does the nightly reset.
+    ruling = decide(visitor, posts[20]["id"], "/".join(posts[20]["eval_state"]["near_misses"][1]["path"]), role="primary")
+    assert set(uncategorized()) == {10, 30, 40, 50} and filed(visitor, posts[20]["id"]) == {"AI/Agents": ("primary", "human")}
+    assert visitor.delete(f"/api/items/{posts[20]['id']}/decisions/{ruling['id']}").status_code == 200
+    assert set(uncategorized()) == set(posts)
+    decide(visitor, posts[10]["id"], "AI", role="primary")
+    session.close()
+    assert CliRunner().invoke(cli, ["demo-reset", str(new)]).exit_code == 0
+    assert set(uncategorized()) == set(posts)
 
 
 def test_demo_bundle_export_load_reset(client, user, session, tmp_path, monkeypatch):
