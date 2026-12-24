@@ -45,14 +45,18 @@ def _schema():
 def _clean(_schema):
     tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
     with engine.begin() as conn:
+        conn.execute(text("SET LOCAL lock_timeout = '20s'"))  # a session an earlier test left open is an error here, not a hang
         conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
     keys.invalidate()  # the stored API keys went with the tables
 
 
 @pytest.fixture(autouse=True)
-def _no_background_enrich(monkeypatch):
-    """A capture must not start the link-preview and translation worker (network, and a thread that outlives the test)."""
-    monkeypatch.setattr("kosha.enrich.auto", lambda user_id, item_ids: None)
+def _no_background_enrich():
+    """A capture must not start the link-preview and translation worker (network, and a thread that outlives the test).
+    Not through the `monkeypatch` fixture: a test that calls its `undo()` would let the worker start."""
+    with pytest.MonkeyPatch.context() as own:
+        own.setattr("kosha.enrich.auto", lambda user_id, item_ids: None)
+        yield
 
 
 @pytest.fixture

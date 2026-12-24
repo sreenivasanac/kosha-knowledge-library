@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from typer.testing import CliRunner
 
-from kosha import media_text
+from kosha import enrich, media_text
 from kosha.app import app
 from kosha.cli import app as cli
 from kosha.config import get_settings
@@ -139,6 +139,13 @@ def test_media_text_auto_queues_new_items_within_the_cap(client, session, user, 
     seed(client, 2)
     seed(client, 2)  # the same posts again: nothing new
     assert seen == [(user.id, 2)]
+
+
+def test_no_test_can_start_the_enrich_worker(client, monkeypatch):
+    """It would wake up seconds later, inside another test, and could hang that test's clean-up on its open session."""
+    monkeypatch.undo()
+    seed(client, 1)
+    assert enrich._worker is None, "conftest's _no_background_enrich was lifted: patch it with a MonkeyPatch of its own"
 
 
 def test_change_display_name(user):
