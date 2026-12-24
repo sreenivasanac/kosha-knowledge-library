@@ -1,16 +1,17 @@
-/** Reader drawer: one item in full (or its thread), with note, tags, media text and metadata. The list stays visible behind it. */
+/** Reader drawer: one item in full (or its thread), with note, categories, media text and metadata. The list stays visible behind it. */
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { useQuery } from '@tanstack/react-query';
-import { Archive, ArchiveRestore, ChevronDown, ChevronUp, CircleCheck, ExternalLink, RefreshCw, Star, Tag, X } from 'lucide-react';
+import { Archive, ArchiveRestore, ChevronDown, ChevronUp, CircleCheck, ExternalLink, RefreshCw, Star, FolderPen, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { serialSaver } from './edits';
 import { bulk, runAction, setArchived } from './actions';
 import { api, invalidateLibrary, useCapabilities, useWhyUnavailable, type Item, type Media } from './api';
 import { MEDIA_TEXT_POLL_MS, TRANSCRIPT_MAX_MINUTES } from './constants';
+import { FilingEditor } from './Categories';
 import { fullDate } from './format';
-import { Engagement, ItemFull, SourceIcon, TagRow } from './ItemCard';
+import { Engagement, ItemFull, SourceIcon } from './ItemCard';
 import { setSearch } from './nav';
 import { getState, openOverlay, toastError, useStore } from './store';
 import { languageName, summaryParts } from './text';
@@ -135,7 +136,7 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
 
   return (
     <aside data-drawer aria-label="Reader" className="fixed inset-y-0 right-0 z-30 flex w-full sm:w-(--drawer-w) flex-col border-l border-line bg-surface shadow-pop">
-      <div className="flex items-center gap-0.5 border-b border-line px-2 py-1.5">
+      <div className="flex items-center gap-0.5 border-b border-line px-2 pb-1.5 pt-[calc(0.375rem+env(safe-area-inset-top))]">
         <Hint label={'Previous item'} action="move.prev"><button className={iconButton} onClick={() => runAction('move.prev')} aria-label="Previous item">
           <ChevronUp size={17} />
         </button></Hint>
@@ -151,8 +152,8 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
             <Hint label={item.read ? 'Mark unread' : 'Mark read'} action="item.read"><button className={iconButton} aria-pressed={item.read} aria-label="Read" onClick={() => void bulk([item.id], { read: !item.read }, item.read ? 'Marked unread' : 'Marked read')}>
               <CircleCheck size={16} className={item.read ? 'text-ok' : ''} />
             </button></Hint>
-            <Hint label={'Add a tag'} action="item.tag"><button className={iconButton} aria-label="Add a tag" onClick={() => openOverlay({ kind: 'picker', mode: 'add', ids: [item.id] })}>
-              <Tag size={16} />
+            <Hint label={'Categories and facets'} action="item.tag"><button className={iconButton} aria-label="Categories and facets" onClick={() => openOverlay({ kind: 'file', ids: [item.id] })}>
+              <FolderPen size={16} />
             </button></Hint>
             <Hint label={item.archived ? 'Restore' : 'Move to Archive'} action="item.archive"><button className={iconButton} aria-label={item.archived ? 'Restore' : 'Archive'} onClick={() => setArchived([item.id], !item.archived)}>
               {item.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}
@@ -171,7 +172,7 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
         </button></Hint>
       </div>
 
-      <div className="flex-1 space-y-6 overflow-y-auto px-5 py-4">
+      <div className="flex-1 space-y-6 overflow-y-auto px-5 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-4">
         {query.isPending ? (
           <div className="space-y-3" aria-busy="true">
             <Skeleton className="h-10 w-2/3" />
@@ -229,13 +230,8 @@ export function Drawer({ id, onClose }: { id: number; onClose: () => void }) {
             </div>
 
             <section>
-              <Heading>Tags</Heading>
-              <div className="flex flex-wrap items-center gap-2">
-                <TagRow tags={item.tags} />
-                <Button variant="outline" className="h-7 px-2 text-xs" onClick={() => openOverlay({ kind: 'picker', mode: 'add', ids: [item.id] })}>
-                  {item.tags.length ? 'Edit tags' : 'Add a tag'}
-                </Button>
-              </div>
+              <Heading>Categories</Heading>
+              <FilingEditor item={item} />
             </section>
 
             <section>

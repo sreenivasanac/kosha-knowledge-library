@@ -7,7 +7,7 @@ does not use them unless asked (`rerank=voyage|jev`). What each one gains and
 costs on the real library is in docs/experiments/search_tuning_2026-11-21.md.
 """
 import httpx
-from constella.jev import JevError, Question
+from constella.providers import JevError, Question
 from sqlalchemy.orm import Session
 
 from kosha import jev
@@ -56,10 +56,9 @@ def _voyage(session: Session, user_id: int, query: str, ids: list[int], texts: d
 
 
 def _jev(session: Session, user_id: int, query: str, ids: list[int], texts: dict[int, str]) -> tuple[dict[int, float], float]:
-    question = Question(JEV_QUESTION.format(query=query.strip().rstrip("?")))
+    question = Question("noul", JEV_QUESTION.format(query=query.strip().rstrip("?")))
     pairs = [(question, i, texts[i]) for i in ids]
     try:
-        jev.check_budget(session, user_id, jev.estimate(session, user_id, pairs).usd)
         answers, spend = jev.ask(session, user_id, pairs, "search_rerank")
     except (jev.BudgetError, JevError, httpx.HTTPError) as exc:
         raise RerankError(str(exc)) from None

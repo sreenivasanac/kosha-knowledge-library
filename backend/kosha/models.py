@@ -1,8 +1,12 @@
-"""SQLAlchemy models for every table in DESIGN.md section 4.
+"""SQLAlchemy models for every table in DESIGN.md section 4, with the taxonomy
+tables of migration 0006 (Option 2B: runs, categories, facets, decisions).
 
-Owned tables carry `user_id`. Child tables (media, links, relations, item_tags,
-...) inherit ownership from their item and do not repeat it.
+Owned tables carry `user_id`. Child tables (media, links, relations, ...)
+inherit ownership from their item and do not repeat it. The run-scoped taxonomy
+tables repeat `user_id` and `run_id` in composite foreign keys, so a row can
+never join two accounts or two runs; the CHECKs live in the migration only.
 """
+import uuid
 from datetime import datetime
 from decimal import Decimal
 
@@ -13,20 +17,22 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Numeric,
     Sequence,
+    SmallInteger,
     Text,
     UniqueConstraint,
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import UserDefinedType
 
-from kosha.config import DEFAULT_NAMESPACE, EMBEDDING_DIM
+from kosha.config import DEFAULT_MAX_CATEGORIES, EMBEDDING_DIM
 
 
 class Ltree(UserDefinedType):
@@ -50,8 +56,8 @@ def _pk() -> Mapped[int]:
     return mapped_column(BigInteger, primary_key=True, autoincrement=True)
 
 
-def _user() -> Mapped[int]:
-    return mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+def _user(index: bool = True) -> Mapped[int]:
+    return mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=index)
 
 
 def _item(pk: bool = False) -> Mapped[int]:
@@ -181,6 +187,10 @@ class Item(Base):
     # Set when the source says the post is deleted, private or withheld; the
     # row is kept (with `raw`) so a bookmark is never dropped silently.
     unavailable_reason: Mapped[str | None] = mapped_column(Text)
+    # Written by agents, read by the scorer (kosha.jev.items): a short note, and evidence lines by
+    # source ({"describe": [...]}). The owner's own `note` is private and never scored.
+    agent_note: Mapped[str | None] = mapped_column(Text)
+    evidence: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     # Original payloads, one key per capture format ("graphql", "api", ...).
     # Deferred: large, and list queries never need it.
     raw: Mapped[dict | None] = mapped_column(JSONB, deferred=True)
@@ -194,6 +204,7 @@ class Item(Base):
 
     __table_args__ = (
         UniqueConstraint("user_id", "source", "source_id"),
+        UniqueConstraint("id", "user_id", name="uq_items_id_user"),  # what the taxonomy tables' composite keys point at
         Index("ix_items_tsv", "tsv", postgresql_using="gin"),
         Index("ix_items_tsv_extra", "tsv_extra", postgresql_using="gin"),
         Index("ix_items_search_text_trgm", "search_text", postgresql_using="gin",
@@ -262,54 +273,256 @@ class ItemLink(Base):
     __table_args__ = (UniqueConstraint("item_id", "url"),)
 
 
-# --- Tags -------------------------------------------------------------------
-tags_id_seq = Sequence("tags_id_seq")
+# --- Taxonomy (Option 2B) ---------------------------------------------------
+def _run_fk() -> ForeignKeyConstraint:
+    return ForeignKeyConstraint(["run_id", "user_id"], ["organization_runs.id", "organization_runs.user_id"], ondelete="CASCADE")
 
 
-class Tag(Base):
-    __tablename__ = "tags"
-    # The id comes from an explicit sequence so `path` can contain it at insert.
-    id: Mapped[int] = mapped_column(BigInteger, tags_id_seq, server_default=tags_id_seq.next_value(), primary_key=True)
+def _item_fk() -> ForeignKeyConstraint:
+    return ForeignKeyConstraint(["item_id", "user_id"], ["items.id", "items.user_id"], ondelete="CASCADE")
+
+
+def _big() -> Mapped[int]:
+    return mapped_column(BigInteger)
+
+
+class OrganizationRun(Base):
+    """One organization of the library: a taxonomy with its assignments. The
+    active one is what the app shows; the others are trials or history."""
+
+    __tablename__ = "organization_runs"
+    id: Mapped[int] = _pk()
     user_id: Mapped[int] = _user()
-    parent_id: Mapped[int | None] = mapped_column(ForeignKey("tags.id", ondelete="CASCADE"), index=True)
-    # Dotted tag ids from the root to this tag. Rename changes no path; move
-    # rewrites the subtree's paths.
-    path: Mapped[str] = mapped_column(Ltree)
     name: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)  # draft, running, review, promoted, archived, discarded
+    strategy: Mapped[str] = mapped_column(Text)
+    provider: Mapped[str | None] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(Text)
+    max_categories: Mapped[int] = mapped_column(SmallInteger, server_default=text(str(DEFAULT_MAX_CATEGORIES)))
+    profile_hash: Mapped[str | None] = mapped_column(Text)
+    corpus_rev: Mapped[str | None] = mapped_column(Text)
+    spend_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default=text("0"))
+    params: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = mapped_column(TZ, server_default=NOW)
+    promoted_at: Mapped[datetime | None] = mapped_column(TZ)
+    finished_at: Mapped[datetime | None] = mapped_column(TZ)
+
+    __table_args__ = (UniqueConstraint("id", "user_id"),)
+
+
+class UserActiveRun(Base):
+    """Which run an account sees, and the one before it. Promote and roll back swap these pointers."""
+
+    __tablename__ = "user_active_runs"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    active_run_id: Mapped[int] = _big()
+    previous_run_id: Mapped[int | None] = mapped_column(BigInteger)
+    updated_at: Mapped[datetime] = mapped_column(TZ, server_default=NOW, onupdate=NOW)
+
+    __table_args__ = (
+        ForeignKeyConstraint(["active_run_id", "user_id"], ["organization_runs.id", "organization_runs.user_id"]),
+        ForeignKeyConstraint(["previous_run_id", "user_id"], ["organization_runs.id", "organization_runs.user_id"]),
+    )
+
+
+categories_id_seq = Sequence("categories_id_seq")
+
+
+class Category(Base):
+    __tablename__ = "categories"
+    # The id comes from an explicit sequence so `path` can contain it at insert.
+    id: Mapped[int] = mapped_column(BigInteger, categories_id_seq, server_default=categories_id_seq.next_value(), primary_key=True)
+    user_id: Mapped[int] = _big()
+    run_id: Mapped[int] = _big()
+    # The same category in every run: it survives rename, move, forking and promotion.
+    stable_id: Mapped[uuid.UUID] = mapped_column(UUID, default=uuid.uuid4)
+    parent_id: Mapped[int | None] = mapped_column(BigInteger)
+    # Dotted category ids from the root to this one. Rename changes no path; move rewrites the subtree's.
+    path: Mapped[str] = mapped_column(Ltree)
     slug: Mapped[str] = mapped_column(Text)
-    description: Mapped[str | None] = mapped_column(Text)
+    name: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)  # one line; the scorer files posts by it
+    scorable: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    depth: Mapped[int] = mapped_column(SmallInteger)
     status: Mapped[str] = mapped_column(Text, server_default="approved")  # proposed, approved, rejected
-    origin: Mapped[str] = mapped_column(Text, server_default="human")  # human, agent, import
-    namespace: Mapped[str] = mapped_column(Text, server_default=DEFAULT_NAMESPACE)
+    origin: Mapped[str] = mapped_column(Text, server_default="agent")  # human, agent, classifier, import
     color: Mapped[str | None] = mapped_column(Text)
     sort: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     created_at: Mapped[datetime] = mapped_column(TZ, server_default=NOW)
 
     __table_args__ = (
-        # Sibling names are unique; top-level tags (NULL parent) count as siblings.
-        UniqueConstraint("user_id", "namespace", "parent_id", "slug", postgresql_nulls_not_distinct=True),
-        Index("ix_tags_path", "path", postgresql_using="gist"),
+        _run_fk(),
+        UniqueConstraint("id", "user_id", "run_id"),
+        ForeignKeyConstraint(["parent_id", "user_id", "run_id"], ["categories.id", "categories.user_id", "categories.run_id"],
+                             ondelete="CASCADE"),
+        # Sibling names are unique; top-level categories (NULL parent) count as siblings.
+        UniqueConstraint("user_id", "run_id", "parent_id", "slug", postgresql_nulls_not_distinct=True),
+        UniqueConstraint("user_id", "run_id", "stable_id"),
+        Index("idx_categories_path_gist", "path", postgresql_using="gist"),
     )
 
 
-class ItemTag(Base):
-    __tablename__ = "item_tags"
-    item_id: Mapped[int] = _item(pk=True)
-    tag_id: Mapped[int] = mapped_column(ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True)
-    namespace: Mapped[str] = mapped_column(Text, server_default=DEFAULT_NAMESPACE)  # copied from the tag
-    role: Mapped[str] = mapped_column(Text, server_default="other")  # primary, secondary, other
-    attached_by: Mapped[str] = mapped_column(Text, server_default="human")  # human, agent, import
-    confidence: Mapped[float | None] = mapped_column(Float)
-    # A tag the user removed stays recorded so an agent does not put it back.
-    removed_by_user: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+class Facet(Base):
+    """A flat dimension beside the tree ("Format", "Use"): one or several of its values per item."""
+
+    __tablename__ = "facets"
+    id: Mapped[int] = _pk()
+    user_id: Mapped[int] = _big()
+    run_id: Mapped[int] = _big()
+    stable_id: Mapped[uuid.UUID] = mapped_column(UUID, default=uuid.uuid4)
+    slug: Mapped[str] = mapped_column(Text)
+    name: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)
+    selection: Mapped[str] = mapped_column(Text, server_default="multi")  # single, multi
+    status: Mapped[str] = mapped_column(Text, server_default="approved")
+    color: Mapped[str | None] = mapped_column(Text)
+    sort: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     created_at: Mapped[datetime] = mapped_column(TZ, server_default=NOW)
 
     __table_args__ = (
-        Index("ix_item_tags_tag_item", "tag_id", "item_id"),
-        Index("uq_item_tags_primary", "item_id", "namespace", unique=True,
-              postgresql_where=text("role = 'primary' AND NOT removed_by_user")),
-        Index("uq_item_tags_secondary", "item_id", "namespace", unique=True,
-              postgresql_where=text("role = 'secondary' AND NOT removed_by_user")),
+        _run_fk(),
+        UniqueConstraint("id", "user_id", "run_id"),
+        UniqueConstraint("user_id", "run_id", "slug"),
+        UniqueConstraint("user_id", "run_id", "stable_id"),
+    )
+
+
+class FacetValue(Base):
+    __tablename__ = "facet_values"
+    id: Mapped[int] = _pk()
+    user_id: Mapped[int] = _big()
+    run_id: Mapped[int] = _big()
+    facet_id: Mapped[int] = _big()
+    stable_id: Mapped[uuid.UUID] = mapped_column(UUID, default=uuid.uuid4)
+    slug: Mapped[str] = mapped_column(Text)
+    name: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)
+    scorable: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    status: Mapped[str] = mapped_column(Text, server_default="approved")
+    origin: Mapped[str] = mapped_column(Text, server_default="agent")
+    sort: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+
+    __table_args__ = (
+        ForeignKeyConstraint(["facet_id", "user_id", "run_id"], ["facets.id", "facets.user_id", "facets.run_id"], ondelete="CASCADE"),
+        UniqueConstraint("id", "facet_id", "user_id", "run_id"),
+        UniqueConstraint("facet_id", "slug"),
+        UniqueConstraint("facet_id", "stable_id"),
+    )
+
+
+class HumanDecision(Base):
+    """What the owner ruled about one item, by stable id: it outlives runs and
+    is applied again to whichever run becomes active (kosha.taxonomy_service)."""
+
+    __tablename__ = "human_decisions"
+    id: Mapped[int] = _pk()
+    user_id: Mapped[int] = _big()
+    item_id: Mapped[int] = _big()
+    target_kind: Mapped[str] = mapped_column(Text)  # category, facet_value, state
+    target_stable_id: Mapped[uuid.UUID | None] = mapped_column(UUID)
+    facet_stable_id: Mapped[uuid.UUID | None] = mapped_column(UUID)
+    decision: Mapped[str] = mapped_column(Text)  # pinned, rejected, rejected_subtree
+    role: Mapped[str | None] = mapped_column(Text)  # of a pinned category
+    pinned_state: Mapped[str | None] = mapped_column(Text)  # unplaced, skipped
+    # The wall clock, not the transaction's start: a confirm token is bound to the latest one.
+    updated_at: Mapped[datetime] = mapped_column(TZ, server_default=func.clock_timestamp())
+
+    __table_args__ = (
+        _item_fk(),
+        Index("uq_hd_target", "user_id", "item_id", "target_kind", "target_stable_id", unique=True,
+              postgresql_where=text("target_stable_id IS NOT NULL")),
+        Index("uq_hd_state", "user_id", "item_id", unique=True, postgresql_where=text("target_kind = 'state'")),
+        Index("uq_hd_primary", "user_id", "item_id", unique=True,
+              postgresql_where=text("target_kind = 'category' AND decision = 'pinned' AND role = 'primary'")),
+        Index("idx_human_decisions_item", "user_id", "item_id"),
+    )
+
+
+class ItemEvalState(Base):
+    """What the scorer found for one item in one run. The disposition (placed,
+    facet_only, unplaced, unscored, skipped) is derived, never stored."""
+
+    __tablename__ = "item_eval_state"
+    item_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    run_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = _big()
+    evaluated_hash: Mapped[str | None] = mapped_column(Text)  # of the text that was scored; None: never scored
+    skipped: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    doubtful: Mapped[list] = mapped_column("doubtful_json", JSONB, server_default=text("'[]'::jsonb"))
+    near_misses: Mapped[list] = mapped_column("near_misses_json", JSONB, server_default=text("'[]'::jsonb"))  # [[stable id, score], ...]
+    updated_at: Mapped[datetime] = mapped_column(TZ, server_default=NOW)
+
+    __table_args__ = (_item_fk(), _run_fk())
+
+
+class ItemCategory(Base):
+    __tablename__ = "item_categories"
+    item_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    category_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    run_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = _big()
+    role: Mapped[str] = mapped_column(Text)  # primary, secondary, other
+    confidence: Mapped[float | None] = mapped_column(Float)
+    source: Mapped[str] = mapped_column(Text, server_default="classifier")  # human, agent, classifier, import
+    # On a human row: what had filed the item here before the owner pinned it. Unpinning gives the row back to it.
+    replaced_source: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(TZ, server_default=NOW)
+
+    __table_args__ = (
+        _item_fk(),
+        ForeignKeyConstraint(["category_id", "user_id", "run_id"], ["categories.id", "categories.user_id", "categories.run_id"],
+                             ondelete="CASCADE"),
+        Index("uq_kosha_ic_primary", "item_id", "run_id", unique=True, postgresql_where=text("role = 'primary'")),
+        Index("uq_kosha_ic_secondary", "item_id", "run_id", unique=True, postgresql_where=text("role = 'secondary'")),
+        Index("idx_kosha_ic_cat", "run_id", "category_id"),
+    )
+
+
+class ItemFacet(Base):
+    __tablename__ = "item_facets"
+    item_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    facet_value_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    run_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = _big()
+    facet_id: Mapped[int] = _big()
+    confidence: Mapped[float | None] = mapped_column(Float)
+    source: Mapped[str] = mapped_column(Text, server_default="classifier")
+    replaced_source: Mapped[str | None] = mapped_column(Text)  # see ItemCategory
+    updated_at: Mapped[datetime] = mapped_column(TZ, server_default=NOW)
+
+    __table_args__ = (
+        _item_fk(),
+        ForeignKeyConstraint(["facet_value_id", "facet_id", "user_id", "run_id"],
+                             ["facet_values.id", "facet_values.facet_id", "facet_values.user_id", "facet_values.run_id"],
+                             ondelete="CASCADE"),
+        Index("idx_kosha_if_val", "run_id", "facet_value_id"),
+    )
+
+
+class IntentQuestion(Base):
+    """A question an organizing agent asked the owner, answered on /organize."""
+
+    __tablename__ = "intent_questions"
+    id: Mapped[int] = _pk()
+    user_id: Mapped[int] = _user(index=False)  # the (user_id, status) index covers it
+    run_id: Mapped[int | None] = mapped_column(BigInteger)
+    question: Mapped[str] = mapped_column(Text)
+    context_summary: Mapped[str] = mapped_column(Text, server_default="")
+    kind: Mapped[str] = mapped_column(Text, server_default="single")  # single, multi, text
+    options: Mapped[list] = mapped_column("options_json", JSONB, server_default=text("'[]'::jsonb"))  # [{label, description}]
+    sample_item_ids: Mapped[list[int]] = mapped_column(ARRAY(BigInteger), server_default=text("'{}'"))
+    parked_set_name: Mapped[str | None] = mapped_column(Text)  # the @set of posts that wait for the answer
+    status: Mapped[str] = mapped_column(Text, server_default="open")  # open, answered, skipped
+    answer_text: Mapped[str | None] = mapped_column(Text)
+    selected_options: Mapped[list] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))  # labels
+    applied_rule: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TZ, server_default=NOW)
+    answered_at: Mapped[datetime | None] = mapped_column(TZ)
+
+    __table_args__ = (
+        ForeignKeyConstraint(["run_id", "user_id"], ["organization_runs.id", "organization_runs.user_id"],
+                             ondelete="SET NULL (run_id)"),
+        Index("ix_intent_questions_user_status", "user_id", "status"),
     )
 
 
@@ -360,42 +573,32 @@ class ResultSet(Base):
     __table_args__ = (UniqueConstraint("user_id", "name"),)
 
 
-class JevQuestion(Base):
-    __tablename__ = "jev_questions"
-    id: Mapped[int] = _pk()
-    user_id: Mapped[int] = _user()
-    question: Mapped[str] = mapped_column(Text)
-    question_hash: Mapped[str] = mapped_column(Text)
+class ScoreCacheRow(Base):
+    """A paid answer under Constella's opaque key (provider, model, layout,
+    question and text are all in it), so nothing is ever paid for twice."""
+
+    __tablename__ = "score_cache"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    cache_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    provider: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    layout: Mapped[str] = mapped_column(Text)
+    value: Mapped[float | None] = mapped_column(Float)
+    selected: Mapped[str | None] = mapped_column(Text)
+    confidence: Mapped[float | None] = mapped_column(Float)
+    probabilities: Mapped[dict | list | None] = mapped_column("probabilities_json", JSONB)  # by option, or a list by level
     created_at: Mapped[datetime] = mapped_column(TZ, server_default=NOW)
 
-    __table_args__ = (UniqueConstraint("user_id", "question_hash"),)
 
+class EnrichCacheRow(Base):
+    """A description line already paid for (constella.enrich's line cache)."""
 
-class JevAnswer(Base):
-    __tablename__ = "jev_answers"
-    id: Mapped[int] = _pk()
-    question_id: Mapped[int] = mapped_column(ForeignKey("jev_questions.id", ondelete="CASCADE"))
-    item_id: Mapped[int] = _item()
-    summary_hash: Mapped[str] = mapped_column(Text)
-    score: Mapped[float | None] = mapped_column(Float)
-    answer: Mapped[dict | None] = mapped_column(JSONB)
+    __tablename__ = "enrich_cache"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    cache_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    line: Mapped[str] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(TZ, server_default=NOW)
-
-    __table_args__ = (UniqueConstraint("question_id", "item_id", "summary_hash"),)
-
-
-class LabelRun(Base):
-    __tablename__ = "label_runs"
-    id: Mapped[int] = _pk()
-    user_id: Mapped[int] = _user()
-    strategy: Mapped[str] = mapped_column(Text)
-    namespace: Mapped[str] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(Text, server_default="running")
-    coverage: Mapped[float | None] = mapped_column(Float)
-    spend_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default=text("0"))
-    params: Mapped[dict | None] = mapped_column(JSONB)
-    started_at: Mapped[datetime] = mapped_column(TZ, server_default=NOW)
-    finished_at: Mapped[datetime | None] = mapped_column(TZ)
 
 
 class SpendLedger(Base):

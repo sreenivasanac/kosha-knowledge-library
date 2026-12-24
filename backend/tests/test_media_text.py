@@ -33,6 +33,25 @@ def test_no_key_is_a_clean_503_before_any_call(client, session, user, no_keys, m
     assert client.post("/api/ask", json={"question": "What did I save about pgvector?"}).status_code == 503
 
 
+def test_a_key_saved_by_the_admin_is_used_for_chat_calls(session, user, monkeypatch):
+    """Every provider with a place for its key in the admin settings works without the environment."""
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(keys, "get_key", {"gemini": "g-saved", "openai": "o-saved"}.get)
+    sent = []
+
+    def completion(**kw):
+        sent.append(kw["api_key"])
+        raise RuntimeError("far enough")
+
+    monkeypatch.setattr(llm.litellm, "completion", completion)
+    for model in ("gemini/gemini-2.5-flash", "openai/gpt-4o-mini"):
+        assert llm.has_key(model)
+        with pytest.raises(llm.LLMError, match="far enough"):
+            llm.complete(session, user.id, "test", model, [])
+    assert sent == ["g-saved", "o-saved"]
+
+
 def test_stt_model_choice(session, user, monkeypatch):
     monkeypatch.setattr(keys, "key_options", lambda name: {"provider": None, "model": None})
     monkeypatch.setattr(llm, "transcription_key", lambda: None)

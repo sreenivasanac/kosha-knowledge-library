@@ -1,10 +1,13 @@
-.env
+.env*
+!.env.example
 .pgdata/
 data/
 __pycache__/
+.hypothesis/
 .venv/
 node_modules/
 dist/
+*.tsbuildinfo
 *.pyc
 .DS_Store
 /DESIGN.md

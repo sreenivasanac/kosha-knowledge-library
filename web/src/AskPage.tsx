@@ -14,7 +14,7 @@ import { ItemCard } from './ItemCard';
 import { COLUMN } from './Library';
 import { goQuery, type LibrarySearch } from './nav';
 import { setState } from './store';
-import { PageHeader } from './TagsPage';
+import { PageHeader } from './PageHeader';
 import { ErrorNote, Unavailable } from './ui';
 
 /** One read-only pipeline Ask ran: how many items it ended with, and each stage's in→out (or the error). */

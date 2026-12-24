@@ -15,7 +15,7 @@ import { startSync } from './Palette';
 import { syncQuery, xApiSync } from './Shell';
 import { ACTIONS, defaultBindings, findConflicts, resolveBindings, strokeOf, type Area } from './keymap';
 import { openOverlay, toast, toastError } from './store';
-import { PageHeader } from './TagsPage';
+import { PageHeader } from './PageHeader';
 import { Card, ErrorNote, Keys, Toggle, Unavailable } from './ui';
 
 /**
@@ -505,7 +505,7 @@ export function SettingsPage() {
               <Instance />
             </Card>
             <Card title="API keys">
-              <p className="text-sm text-ink-2">Keys for the optional AI features, for everyone on this server. Kosha works without any of them: keyword search and tagging by hand.</p>
+              <p className="text-sm text-ink-2">Keys for the optional AI features, for everyone on this server. Kosha works without any of them: keyword search and filing by hand.</p>
               <ApiKeys />
             </Card>
             <Card title="Storage">

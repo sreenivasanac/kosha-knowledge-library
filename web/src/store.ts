@@ -10,8 +10,10 @@ import { DEMO_UNAVAILABLE, STORAGE_KEYS, TOAST_MS } from './constants';
 import { currentSearch, hasDrawer } from './nav';
 
 export type Overlay =
-  | { kind: 'picker'; mode: 'add' | 'remove'; ids: number[] }
-  | { kind: 'palette'; scope?: 'tags' | 'lists'; initial?: string }
+  | { kind: 'file'; ids: number[] }
+  | { kind: 'run'; action: 'promote' | 'rollback'; runId: number; name: string }
+  | { kind: 'deleteCategory'; id: number }
+  | { kind: 'palette'; scope?: 'categories' | 'lists'; initial?: string }
   | { kind: 'help' }
   | { kind: 'lists'; ids: number[] }
   | { kind: 'jev'; question?: string }

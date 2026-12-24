@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import difflib
 import re
+from collections.abc import Collection as Ids
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -16,21 +17,24 @@ from typing import Any
 from sqlalchemy import ColumnElement, and_, cast, exists, func, literal, literal_column, not_, or_, select, true
 from sqlalchemy.orm import Session, aliased
 
-from kosha.config import DEFAULT_NAMESPACE
-from kosha.items_query import STABLE_ORDER, STABLE_ORDER_ASC
+from kosha.items_query import DISPOSITIONS, STABLE_ORDER, STABLE_ORDER_ASC, UNCATEGORIZED, state_condition
 from kosha.models import (
+    Category,
     Collection,
+    Facet,
+    FacetValue,
     Item,
+    ItemCategory,
     ItemCollection,
+    ItemFacet,
     ItemLink,
     ItemMedia,
     ItemRelation,
-    ItemTag,
     List,
     ListItem,
     Ltree,
     ResultSet,
-    Tag,
+    UserActiveRun,
 )
 
 # --- Tunables ---------------------------------------------------------------
@@ -63,7 +67,7 @@ DEFAULT_DESC = True  # every sort key defaults to largest / newest first
 
 @dataclass(frozen=True)
 class Key:
-    type: str  # str | enum | int | float | duration | date | tag | field | special
+    type: str  # str | enum | int | float | duration | date | category | facet | field | special
     hint: str
     example: str
     values: tuple[str, ...] = ()
@@ -95,17 +99,17 @@ KEYS: dict[str, Key] = {
     "captured": Key("date", "when Kosha first stored it", "captured:1d.."),
     "recent": Key("int", "the N most recently saved", "recent:500"),
     "is": Key("enum", "state", "is:starred",
-              ("starred", "read", "unread", "untagged", "archived", "thread", "reply", "thin", "long")),
+              ("starred", "read", "unread", "archived", "thread", "reply", "thin", "long", "moved")),
     "likes": Key("int", "likes at the source", "likes:>1000"),
     "reposts": Key("int", "reposts at the source", "reposts:>100"),
     "replies": Key("int", "replies at the source", "replies:>50"),
     "views": Key("int", "views at the source", "views:>100000"),
-    "tags": Key("int", "number of tags on the item", "tags:0"),
-    "tagged-by": Key("enum", "who attached a tag", "tagged-by:ai", ("ai", "human", "import")),
-    "conf": Key("float", "confidence of an AI-attached tag", "conf:<0.85"),
-    "tag-status": Key("enum", "status of a tag on the item", "tag-status:proposed", ("proposed", "approved", "rejected")),
-    "primary": Key("tag", "the item's primary tag", "primary:#ai/rag"),
-    "secondary": Key("tag", "the item's secondary tag", "secondary:#ai/rag"),
+    "category": Key("category", "filed here or anywhere inside it; =category: is this one only", "category:AI/RAG"),
+    "facet": Key("facet", "a facet value; several of one facet widen, two facets narrow", "facet:use/try"),
+    "state": Key("enum", "where filing stands; uncategorized is unplaced and unscored together", "state:uncategorized",
+                 (UNCATEGORIZED, *DISPOSITIONS)),
+    "origin": Key("enum", "who filed it", "origin:human", ("human", "agent", "classifier", "import")),
+    "conf": Key("float", "how sure the scorer was of a category", "conf:<0.9"),
     "title": Key("field", "words in the title", "title:hnsw"),
     "note": Key("field", "words in your note", "note:todo"),
     "in": Key("special", "search only these fields", "in:title,note", tuple(FIELDS)),
@@ -115,7 +119,7 @@ KEYS: dict[str, Key] = {
 }
 # In the design but needing data Kosha does not hold yet.
 NOT_YET = {"mentions", "kind", "linkkind", "stars", "bookmarks"}
-TAG_MOD_KEYS = ("tagged-by", "conf", "tag-status")  # read together with the tag in the same group
+FILING_KEYS = ("origin", "conf")  # read together with the category or facet in the same group
 DURATION_UNITS = {"s": 1, "m": 60, "h": 3600}
 RELATIVE_UNITS = {"h": 3600, "d": 86400, "w": 7 * 86400, "y": 365 * 86400}
 
@@ -157,10 +161,17 @@ class Pred:
 
 
 @dataclass(frozen=True)
-class TagRef:
+class CategoryRef:
     path: str
-    mode: str = "subtree"  # subtree | exact | below
-    role: str | None = None
+    exact: bool = False  # this category only, not what is inside it
+    raw: str = field(default="", compare=False)
+    pos: int = field(default=0, compare=False)
+
+
+@dataclass(frozen=True)
+class FacetRef:
+    facet: str
+    value: str
     raw: str = field(default="", compare=False)
     pos: int = field(default=0, compare=False)
 
@@ -356,19 +367,18 @@ def _number_pred(key: str, value: str, raw: str, pos: int) -> Pred:
     return Pred(key, op, convert(match.group(2), pos), raw, pos)
 
 
-def _tag_ref(text: str, role: str | None, raw: str, pos: int) -> TagRef:
-    """`#a/b` (subtree), `#=a/b` (exact), `#a/b/*` (below only)."""
-    body = text.removeprefix("#")
-    mode = "subtree"
-    if body.startswith("="):
-        mode, body = "exact", body[1:]
-    body = _unquote(body)
-    if body.endswith("/*"):
-        mode, body = "below", body[:-2]
-    path = "/".join(part.strip() for part in body.split("/") if part.strip())
+def _category_ref(value: str, exact: bool, pos: int) -> CategoryRef:
+    path = "/".join(part.strip() for part in _unquote(value).split("/") if part.strip())
     if not path:
-        raise QueryError("A tag name is missing after #", pos)
-    return TagRef(path, mode, role, raw, pos)
+        raise QueryError("category: needs a name, for example category:AI/RAG", pos)
+    return CategoryRef(path, exact, f"{'=' if exact else ''}category:{_quote(path)}", pos)
+
+
+def _facet_ref(value: str, pos: int) -> FacetRef:
+    facet, _, name = _unquote(value).partition("/")
+    if not facet.strip() or not name.strip():
+        raise QueryError("facet: needs a facet and a value, for example facet:use/try", pos)
+    return FacetRef(facet.strip(), name.strip(), f"facet:{_quote(f'{facet.strip()}/{name.strip()}')}", pos)
 
 
 def parse_sort(value: str, pos: int = 0) -> tuple[str, bool]:
@@ -484,10 +494,6 @@ class _Parser:
 
     def term(self, token: Token, minus: bool):
         text, pos = token.text, token.start
-        if text.startswith("#") and len(text) > 1:
-            node = _tag_ref(text, None, "", pos)
-            self.chip(token, "tag", minus, value=node.path)
-            return _with_raw(node)
         if text.startswith("@") and len(text) > 1:
             self.chip(token, "set", minus, value=text[1:])
             return SetRef(text[1:], text, pos)
@@ -503,9 +509,9 @@ class _Parser:
             return Text("regex", text[1:-1], (), text, pos)
         if text.startswith('"'):
             return self.words(token, text, (), minus)
-        match = re.fullmatch(r"([A-Za-z][A-Za-z-]*):(.*)", text, re.S)
-        if match:
-            return self.qualifier(token, match.group(1).lower(), match.group(2), minus)
+        match = re.fullmatch(r"(=?)([A-Za-z][A-Za-z-]*):(.*)", text, re.S)
+        if match and (not match.group(1) or match.group(2).lower() == "category"):
+            return self.qualifier(token, match.group(2).lower(), match.group(3), minus, exact=bool(match.group(1)))
         return self.words(token, text, (), minus)
 
     def words(self, token: Token, text: str, fields: tuple[str, ...], minus: bool, key: str = ""):
@@ -523,7 +529,7 @@ class _Parser:
             self.chip(token, "text", minus, value=value)
         return Text(kind, value, fields, raw, token.start) if value else None
 
-    def qualifier(self, token: Token, key: str, value: str, minus: bool):
+    def qualifier(self, token: Token, key: str, value: str, minus: bool, exact: bool = False):
         pos = token.start
         if key not in KEYS:
             if key in NOT_YET:
@@ -534,8 +540,8 @@ class _Parser:
         spec = KEYS[key]
         if not value:
             raise QueryError(f"{key}: needs a value, for example {spec.example}", token.end)
-        value_pos = pos + len(key) + 1
-        self.chip(token, "qualifier", minus, key=key, value=value)
+        value_pos = pos + len(key) + 1 + exact
+        self.chip(token, "qualifier", minus, key="=category" if exact else key, value=value)
 
         if key == "sort":
             self.query.sort = parse_sort(value, value_pos)
@@ -556,7 +562,12 @@ class _Parser:
             self.query.include |= set(chosen)
             return None
 
-        nodes = [self.value(key, spec, part, value_pos, token) for part in parts]
+        if spec.type == "category":
+            nodes = [_category_ref(part, exact, value_pos) for part in parts]
+        elif spec.type == "facet":
+            nodes = [_facet_ref(part, value_pos) for part in parts]
+        else:
+            nodes = [self.value(key, spec, part, value_pos, token) for part in parts]
         return nodes[0] if len(nodes) == 1 else Or(tuple(nodes))
 
     def value(self, key: str, spec: Key, part: str, pos: int, token: Token):
@@ -564,8 +575,6 @@ class _Parser:
         raw = f"{key}:{part}"
         if spec.type == "field":
             return self.words(token, part, (key,), False, key)
-        if spec.type == "tag":
-            return _tag_ref(plain, key, raw, pos)
         if spec.type == "date":
             return _date_pred(key, plain, raw, pos, self.now)
         if key in ("id", "recent", "thread"):
@@ -579,12 +588,6 @@ class _Parser:
                 hint = f' Did you mean "{near}"?' if near else f' Use one of: {", ".join(spec.values)}'
                 raise QueryError(f'Unknown value "{plain}" for {key}:.{hint}', pos)
         return Pred("domain" if key == "site" else key, "eq", plain, raw, pos)
-
-
-def _with_raw(node: TagRef) -> TagRef:
-    prefix = {"subtree": "#", "exact": "#="}.get(node.mode, "#")
-    path = _quote(node.path + ("/*" if node.mode == "below" else ""))
-    return TagRef(node.path, node.mode, node.role, prefix + path, node.pos)
 
 
 def _texts(node, positive: bool = True):
@@ -680,11 +683,6 @@ def _compare(column, op: str, value) -> ColumnElement[bool]:
             "lt": column < value, "le": column <= value}[op]
 
 
-def _has_tag(namespace: str, *where) -> ColumnElement[bool]:
-    return exists().where(ItemTag.item_id == Item.id, ~ItemTag.removed_by_user, ItemTag.tag_id == Tag.id,
-                          ItemTag.namespace == namespace, *where)
-
-
 def _relation(kind: str, *where) -> ColumnElement[bool]:
     return exists().where(ItemRelation.from_item_id == Item.id, ItemRelation.relation == kind, *where)
 
@@ -693,30 +691,25 @@ SAVED_TIME = func.coalesce(Item.saved_at, Item.saved_at_est)
 BODY_LEN = func.char_length(func.coalesce(Item.body, ""))
 
 
-def _tag_count(namespace: str):
-    """Tags on the item in one namespace (a label run's trial tags do not count in `main`)."""
-    return (select(func.count()).select_from(ItemTag)
-            .where(ItemTag.item_id == Item.id, ~ItemTag.removed_by_user, ItemTag.namespace == namespace)
-            .correlate(Item).scalar_subquery())
-
-
-def _no_tags(namespace: str) -> ColumnElement[bool]:
-    """`is:untagged` and `tags:0` as NOT EXISTS: Postgres runs it as one
-    anti-join, where comparing `_tag_count` with 0 counts tags row by row."""
-    return ~exists().where(ItemTag.item_id == Item.id, ~ItemTag.removed_by_user, ItemTag.namespace == namespace)
-
-
 PLAIN_COLUMNS = {"likes": Item.likes, "reposts": Item.reposts, "replies": Item.replies, "views": Item.views,
                  "duration": Item.duration_s, "len": BODY_LEN}
 DATE_COLUMNS = {"posted": Item.posted_at, "saved": SAVED_TIME, "captured": Item.captured_at}
 
 
 class _Compiler:
-    def __init__(self, session: Session, user_id: int, skip: tuple = (), namespace: str = DEFAULT_NAMESPACE, set_prefix: str = ""):
+    def __init__(self, session: Session, user_id: int, skip: tuple = (), run_id: int | None = None, set_prefix: str = "",
+                 moved: Ids[int] | None = None):
         self.session, self.user_id, self.skip = session, user_id, {id(n) for n in skip}
         self.set_prefix = set_prefix  # a caller that saves its sets under a prefix (Ask) reads `@name` there first
-        self.namespace = namespace  # the tag tree `#tag`, `tags:` and `is:untagged` read
-        self._tags: list[tuple[Tag, str]] | None = None
+        self._run_id = run_id  # the run `category:`, `facet:`, `state:` and the like read; None: the active one
+        self.moved = moved  # what `is:moved` means: only a trial compared with another run has it
+        self._categories: list[tuple[Category, str]] | None = None
+
+    @property
+    def run_id(self) -> int:
+        if self._run_id is None:
+            self._run_id = self.session.scalar(select(UserActiveRun.active_run_id).where(UserActiveRun.user_id == self.user_id)) or 0
+        return self._run_id
 
     def node(self, n) -> ColumnElement[bool]:
         if isinstance(n, And):
@@ -727,60 +720,83 @@ class _Compiler:
             return not_(self.node(n.child))
         if isinstance(n, Text):
             return text_condition(n)
-        if isinstance(n, TagRef):
-            return self.tag(n, [])
+        if isinstance(n, CategoryRef):
+            return self.category(n, [])
+        if isinstance(n, FacetRef):
+            return self.facet([n], [])
         if isinstance(n, SetRef):
             return self.result_set(n)
-        if n.key in TAG_MOD_KEYS:
-            return _has_tag(self.namespace, self.tag_mod(n))
+        if n.key in FILING_KEYS:
+            return self.filed([n])
         return self.pred(n)
 
     def group(self, children) -> ColumnElement[bool]:
-        """AND. `tagged-by:`, `conf:` and `tag-status:` describe the tag row, so
-        inside one group they apply to the same tag as any `#tag` beside them."""
+        """AND. `origin:` and `conf:` describe one filing, so inside a group they
+        apply to the same row as any `category:` or `facet:` beside them. Values
+        of one facet widen each other; two facets both have to hold."""
         children = [c for c in children if id(c) not in self.skip]
-        mods = [self.tag_mod(c) for c in children if isinstance(c, Pred) and c.key in TAG_MOD_KEYS]
-        tags = [c for c in children if isinstance(c, TagRef)]
-        conds = [self.node(c) for c in children
-                 if not isinstance(c, TagRef) and not (isinstance(c, Pred) and c.key in TAG_MOD_KEYS)]
-        conds += [self.tag(t, mods) for t in tags]
-        if mods and not tags:
-            conds.append(_has_tag(self.namespace, *mods))
+        mods = [c for c in children if isinstance(c, Pred) and c.key in FILING_KEYS]
+        categories = [c for c in children if isinstance(c, CategoryRef)]
+        facets: dict[str, list[FacetRef]] = {}
+        for c in children:
+            if isinstance(c, FacetRef):
+                facets.setdefault(c.facet.casefold(), []).append(c)
+        conds = [self.node(c) for c in children if not isinstance(c, (CategoryRef, FacetRef)) and c not in mods]
+        conds += [self.category(c, mods) for c in categories]
+        # `conf:` beside a category is about the category; a facet takes the modifiers only when it stands alone.
+        conds += [self.facet(refs, [] if categories else mods) for refs in facets.values()]
+        if mods and not categories and not facets:
+            conds.append(self.filed(mods))
         return and_(true(), *conds)
 
-    def tag_mod(self, p: Pred) -> ColumnElement[bool]:
-        if p.key == "conf":
-            return _compare(ItemTag.confidence, p.op, p.value)
-        if p.key == "tag-status":
-            return Tag.status == p.value
-        return ItemTag.attached_by == ("agent" if p.value == "ai" else p.value)
+    @staticmethod
+    def _mods(model, mods: list[Pred]) -> list[ColumnElement[bool]]:
+        return [_compare(model.confidence, p.op, p.value) if p.key == "conf" else model.source == p.value for p in mods]
 
-    def tag(self, ref: TagRef, mods: list) -> ColumnElement[bool]:
-        tag = self.resolve_tag(ref)
-        where = [ItemTag.role == ref.role] if ref.role else []
-        if ref.mode == "exact":
-            where.append(Tag.id == tag.id)
-        else:
-            where.append(Tag.path.op("<@")(cast(str(tag.path), Ltree())))
-            if ref.mode == "below":
-                where.append(Tag.id != tag.id)
-        return _has_tag(self.namespace, *where, *mods)
+    def _held(self, model, *where) -> ColumnElement[bool]:
+        return exists().where(model.item_id == Item.id, model.run_id == self.run_id, *where)
 
-    def resolve_tag(self, ref: TagRef) -> Tag:
-        """A full path from the root, or any unique tail of one (`#rag`)."""
-        if self._tags is None:
-            tags = {t.id: t for t in self.session.scalars(
-                select(Tag).where(Tag.user_id == self.user_id, Tag.namespace == self.namespace))}
-            self._tags = [(t, "/".join(tags[int(i)].name.lower() for i in str(t.path).split(".") if int(i) in tags))
-                          for t in tags.values()]
-        wanted = ref.path.lower()
-        found = [(t, path) for t, path in self._tags if path == wanted or path.endswith("/" + wanted)]
-        exact = [f for f in found if f[1] == wanted]
+    def filed(self, mods: list[Pred]) -> ColumnElement[bool]:
+        """`origin:` and `conf:` on their own: any category; `origin:` also any facet value."""
+        category = self._held(ItemCategory, *self._mods(ItemCategory, mods))
+        return category if any(p.key == "conf" for p in mods) else or_(category, self._held(ItemFacet, *self._mods(ItemFacet, mods)))
+
+    def category(self, ref: CategoryRef, mods: list[Pred]) -> ColumnElement[bool]:
+        found = self.resolve_category(ref)
+        inside = Category.id == found.id if ref.exact else Category.path.op("<@")(cast(str(found.path), Ltree()))
+        return self._held(ItemCategory, ItemCategory.category_id == Category.id, inside, *self._mods(ItemCategory, mods))
+
+    def facet(self, refs: list[FacetRef], mods: list[Pred]) -> ColumnElement[bool]:
+        ids = [self.resolve_value(r) for r in refs]
+        return self._held(ItemFacet, ItemFacet.facet_value_id.in_(ids), *self._mods(ItemFacet, mods))
+
+    def resolve_value(self, ref: FacetRef) -> int:
+        """A value by the slugs or names of its facet and itself."""
+        rows = self.session.execute(select(FacetValue.id, Facet.slug, Facet.name, FacetValue.slug, FacetValue.name).join(
+            Facet, Facet.id == FacetValue.facet_id).where(FacetValue.user_id == self.user_id, FacetValue.run_id == self.run_id)).all()
+        facet, value = ref.facet.casefold(), ref.value.casefold()
+        same = [r for r in rows if facet in (r[1], r[2].casefold())]
+        if not same:
+            raise QueryError(f'No facet named "{ref.facet}"', ref.pos)
+        found = [r[0] for r in same if value in (r[3], r[4].casefold())]
+        if not found:
+            raise QueryError(f'"{ref.value}" is not a value of {same[0][2]}. Use one of: {", ".join(r[3] for r in same)}', ref.pos)
+        return found[0]
+
+    def resolve_category(self, ref: CategoryRef) -> Category:
+        """A full path from the root, or any unique tail of one (`category:rag`)."""
+        if self._categories is None:
+            rows = {c.id: c for c in self.session.scalars(
+                select(Category).where(Category.user_id == self.user_id, Category.run_id == self.run_id))}
+            self._categories = [(c, "/".join(rows[int(i)].name for i in str(c.path).split("."))) for c in rows.values()]
+        wanted = ref.path.casefold()
+        found = [(c, path) for c, path in self._categories if path.casefold() == wanted or path.casefold().endswith("/" + wanted)]
+        exact = [f for f in found if f[1].casefold() == wanted]
         if len(exact) == 1 or len(found) == 1:
             return (exact or found)[0][0]
         if not found:
-            raise QueryError(f"No tag named #{ref.path}", ref.pos)
-        raise QueryError(f"#{ref.path} matches several tags: " + ", ".join("#" + path for _, path in found[:8]), ref.pos)
+            raise QueryError(f'No category named "{ref.path}"', ref.pos)
+        raise QueryError(f'"{ref.path}" matches several categories: ' + ", ".join(path for _, path in found[:8]), ref.pos)
 
     def result_set(self, ref: SetRef) -> ColumnElement[bool]:
         ids = None
@@ -797,10 +813,8 @@ class _Compiler:
         key, v = p.key, p.value
         if key in PLAIN_COLUMNS:
             return _compare(PLAIN_COLUMNS[key], p.op, v)
-        if key == "tags":
-            if (p.op, v) == ("eq", 0):
-                return _no_tags(self.namespace)
-            return _compare(_tag_count(self.namespace), p.op, v)
+        if key == "state":
+            return state_condition(v, self.run_id)
         if key in DATE_COLUMNS:
             lo, hi = v
             column = DATE_COLUMNS[key]
@@ -854,6 +868,10 @@ class _Compiler:
             return Item.id.in_(newest.order_by(*STABLE_ORDER).limit(v))
         if key == "has":
             return self.has(v)
+        if key == "is" and v == "moved":
+            if self.moved is None:
+                raise QueryError("is:moved compares a trial run with another one, on the Proposed page", p.pos)
+            return Item.id.in_(self.moved)
         if key == "is":
             return self.state(v)
         raise QueryError(f"{key}: cannot be used here", p.pos)
@@ -900,7 +918,6 @@ class _Compiler:
             "starred": lambda: Item.starred,
             "read": lambda: Item.read_at.is_not(None),
             "unread": lambda: Item.read_at.is_(None),
-            "untagged": lambda: _no_tags(self.namespace),
             "archived": lambda: Item.archived_at.is_not(None),
             # a member of a thread, or the root other held posts point at
             "thread": lambda: or_(_relation("thread_member"), exists().where(
@@ -922,7 +939,7 @@ def _mentions_archived(node) -> bool:
 
 
 def compile_filter(session: Session, user_id: int, query: Query, lift_rank_atoms: bool = False,
-                   namespace: str = DEFAULT_NAMESPACE, set_prefix: str = "") -> list[ColumnElement[bool]]:
+                   run_id: int | None = None, set_prefix: str = "", moved: Ids[int] | None = None) -> list[ColumnElement[bool]]:
     """The query as SQL conditions on `Item`, scoped to the user. By default a
     query sees saved, non-archived items. With `lift_rank_atoms` the top-level
     bare words are left out, for the ranked modes where they rank, not filter."""
@@ -934,7 +951,7 @@ def compile_filter(session: Session, user_id: int, query: Query, lift_rank_atoms
     if query.filter is not None:
         # A term scoped to a field (`title:x`, `in:note x`) stays a filter: the semantic ranker cannot honour the field.
         lifted = tuple(a for a in query.rank_atoms if not a.fields) if lift_rank_atoms else ()
-        compiler = _Compiler(session, user_id, lifted, namespace, set_prefix)
+        compiler = _Compiler(session, user_id, lifted, run_id, set_prefix, moved)
         root = query.filter if isinstance(query.filter, And) else And((query.filter,))
         where.append(compiler.node(root))
     return where
@@ -952,12 +969,15 @@ def list_order(query: Query, user_id: int) -> list | None:
     return [member(ListItem.position).asc().nulls_last(), member(ListItem.added_at), Item.id]
 
 
-def order_by(sort: tuple[str, bool]) -> list:
-    """ORDER BY for a plain (unranked) sort. `saved` is the list's own stable order."""
+def order_by(sort: tuple[str, bool], run_id: int | None = None) -> list:
+    """ORDER BY for a plain (unranked) sort. `saved` is the list's own stable
+    order; `conf` reads the filing of `run_id` (None: the active run)."""
     key, descending = sort
     if key == "saved":
         return list(STABLE_ORDER if descending else STABLE_ORDER_ASC)
-    conf = (select(func.max(ItemTag.confidence)).where(ItemTag.item_id == Item.id, ~ItemTag.removed_by_user)
+    run = run_id if run_id is not None else (
+        select(UserActiveRun.active_run_id).where(UserActiveRun.user_id == Item.user_id).correlate(Item).scalar_subquery())
+    conf = (select(func.max(ItemCategory.confidence)).where(ItemCategory.item_id == Item.id, ItemCategory.run_id == run)
             .correlate(Item).scalar_subquery())
     column = {"posted": Item.posted_at, "captured": Item.captured_at, "likes": Item.likes, "views": Item.views,
               "reposts": Item.reposts, "replies": Item.replies, "duration": Item.duration_s, "len": BODY_LEN,

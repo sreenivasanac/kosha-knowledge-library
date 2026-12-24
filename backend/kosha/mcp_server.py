@@ -1,41 +1,47 @@
-"""Kosha's MCP server (SEARCH_DESIGN.md H.2): six tools over streamable HTTP
+"""Kosha's MCP server (SEARCH_DESIGN.md H.2): seven tools over streamable HTTP
 at /mcp, in the same process as the API and with the same bearer tokens.
 
 The tool descriptions are the agent's only manual, so `query` carries the
 whole pipeline grammar. Tools return plain text sized for a model to read.
 """
+import base64
 import contextvars
 import json
 import threading
 from datetime import UTC, datetime
 
 import anyio
+from constella.core import lint
 from fastapi import HTTPException
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from starlette.responses import JSONResponse
 
-from kosha import runs as label_runs
+from kosha import runs as organization_runs
+from kosha import taxonomy_service as taxonomy
 from kosha.add_item import add_item as add_one
-from kosha.api import tags as tags_api
+from kosha.api import intent as intent_api
+from kosha.api import taxonomy as taxonomy_api
 from kosha.api.items import undo_batch
 from kosha.auth import bearer_user
-from kosha.config import APP_NAME, DEFAULT_NAMESPACE, MCP_PATH, PIPELINE_MAX_CHARS
-from kosha.db import RequestSession, SessionLocal
-from kosha.models import Item, ItemTag, LabelRun, SyncState, User
-from kosha.pipeline import GRAMMAR, run_query, writes
+from kosha.config import APP_NAME, CONFIRM_TTL_S, LOCAL_SMRITI_PROFILE_PATH, MCP_PATH, PIPELINE_MAX_CHARS
+from kosha.confirm import confirm_ok, confirm_token, digest_of
+from kosha.db import RequestSession, SessionLocal, lock_tree
+from kosha.models import IntentQuestion, Item, OrganizationRun, ResultSet, SyncState, User
+from kosha.pipeline import GRAMMAR, run_query
 from kosha.search.embeddings import DOC_MODEL, embed_items
 from kosha.search.index import reindex
 from kosha.search.query import QueryError
 from kosha.summaries import summarize
 from kosha.sync.x_api import sync_bookmarks
 
-TREE_MAX_LINES = 400  # about 10 tokens a tag
-TAG_COLUMNS = ("id", "parent_id", "path", "name", "slug", "description", "status", "origin", "namespace", "color", "sort")
-GATED_TAG_OPS = ("rename", "move", "merge", "delete")  # need a confirm token when they touch the owner's work
-PREVIEW_PATHS = 10  # affected tag paths listed in a tags preview
+TREE_MAX_LINES = 400  # about 10 tokens a category
+LINT_MAX_LINES = 30
+AGENT = "agent"
+SAMPLES_MAX = 6  # posts shown beside a question
+QUESTIONS_MAX = 50  # in one list
 METHOD_AGENT = "agent"  # items.summary_method for a summary an agent wrote; `kosha summarize` leaves it alone
 
 mcp = MCPServer(APP_NAME.lower(), log_level="WARNING", instructions=(  # WARNING: the SDK installs a root log handler at this level
@@ -52,7 +58,7 @@ def _call(fn):
     the agent can act on."""
     user_id = _user_id.get()
 
-    def work() -> str:
+    def work():
         with RequestSession() as session:
             try:
                 return fn(session, session.get(User, user_id))
@@ -62,7 +68,7 @@ def _call(fn):
             except HTTPException as exc:
                 session.rollback()
                 return f"ERROR: {exc.detail}"
-            except (ValueError, label_runs.RunError) as exc:
+            except ValueError as exc:
                 session.rollback()
                 return f"ERROR: {exc}"
 
@@ -80,181 +86,298 @@ def _fmt(values: dict) -> str:
                       "of each paid stage (`jev`, `rerank`, `score_labels`). "
                       "A write over 25 items returns PREVIEW and a confirm token: repeat the same pipeline with `confirm`. "
                       f"A pipeline is at most {PIPELINE_MAX_CHARS} characters. "
-                      "`run` is a label-run id (see `runs`): tags are then read and written in that run's trial namespace. "
+                      "`run` is a trial run's id (see `runs`): categories and facets are then read and written there, not in the library. Give a short "
+                      "`reason` with it: each stage is kept as a step of the run's trace, which the owner can read. "
                       "Errors give the character position in your pipeline.")
-async def query(pipeline: str, confirm: str | None = None, run: int | None = None) -> str:
-    return await _call(lambda session, user: run_query(session, user.id, pipeline, confirm, run)["text"])
+async def query(pipeline: str, confirm: str | None = None, run: int | None = None, reason: str | None = None):
+    def work(session, user):
+        result = run_query(session, user.id, pipeline, confirm, run, reason=reason)
+        if result.get("image"):  # `groups ... viz`
+            return [result["text"], Image(data=base64.b64decode(result["image"]), format="png")]
+        return result["text"]
+
+    return await _call(work)
 
 
-# --- tags -------------------------------------------------------------------
-def _tree(session, user: User, namespace: str) -> str:
-    nodes = tags_api.tag_tree(namespace=namespace, status_=None, user=user, session=session)
-    lines: list[str] = []
-
-    def walk(node: dict, depth: int) -> None:
-        mark = "" if node["status"] == "approved" else f" [{node['status']}]"
-        about = f" — {node['description']}" if node["description"] else ""
-        lines.append(f"{'  ' * depth}{node['name']}  {node['count']}{mark}{about}")
-        for child in node["children"]:
-            walk(child, depth + 1)
-
-    for root in nodes:
-        walk(root, 0)
-    if not lines:
-        return f"No tags in namespace {namespace}."
-    more = f"\n... {len(lines) - TREE_MAX_LINES} more tags" if len(lines) > TREE_MAX_LINES else ""
-    return f"tags in {namespace} (name  items incl. children  [status] — definition):\n" + "\n".join(lines[:TREE_MAX_LINES]) + more
-
-
+# --- taxonomy ---------------------------------------------------------------
 def _undo_hint(batch_id: int) -> str:
     return f"batch={batch_id} (undo: runs undo {batch_id})"
 
 
-def _tag_op(session, user: User, namespace: str, op: dict) -> str:
-    """One change to the tree. Paths are full paths of names from the root ("AI/RAG").
+def _outline(session, user: User, loaded: taxonomy.Loaded) -> str:
+    """The run's categories and facets with counts, then what is wrong with their descriptions."""
+    lines: list[str] = []
 
-    Safety rules for an agent (the owner's web app is not bound by them):
-    - `approve` and `reject` do not exist here: the owner decides those.
-    - rename, move, merge and delete apply at once only when every tag in the
-      subtree is the agent's own (origin agent, or still proposed) and carries
-      no row attached by hand and no removal marker. Otherwise the reply is a
-      PREVIEW with counts, the affected paths and a confirm token bound to
-      this operation and to exactly those tags and rows.
-    - every change first saves what it replaces as an undo batch.
-    - a merge never brings back a tag the user removed from an item."""
-    kind, path = str(op.get("op", "")).lower(), str(op.get("path", "")).strip()
-    tags_api.lock_tree(session, user.id)  # before the tree is read: see lock_tree
+    def walk(node: dict, depth: int) -> None:
+        marks = "".join(f" [{m}]" for m in (node["status"] if node["status"] != "approved" else "", "" if node["scorable"] else "container") if m)
+        lines.append(f"{'  ' * depth}{node['name']}  {node['count']}{marks} — {node['description']}")
+        for child in node["children"]:
+            walk(child, depth + 1)
+
+    for root in taxonomy_api.category_tree(session, user.id, loaded):
+        walk(root, 0)
+    where = f"run {loaded.run.id} ({loaded.run.name})"
+    out = [f"categories in {where} (name  posts incl. inside  [status] — description):", *lines[:TREE_MAX_LINES]] if lines else [f"No categories in {where}."]
+    if len(lines) > TREE_MAX_LINES:
+        out.append(f"... {len(lines) - TREE_MAX_LINES} more categories")
+    for f in taxonomy_api.facet_list(session, user.id, loaded):
+        out.append(f"facet {f['slug']} ({f['selection']}) — {f['description']}")
+        out += [f"  {f['slug']}/{v['slug']}  {v['count']}{'' if v['scorable'] else ' [not scored]'} — {v['description']}" for v in f["values"]]
+    warnings = lint(loaded.core)
+    out += [f"lint {w.path_or_slug}: {w.message}" for w in warnings[:LINT_MAX_LINES]]
+    if len(warnings) > LINT_MAX_LINES:
+        out.append(f"... {len(warnings) - LINT_MAX_LINES} more lint messages")
+    return "\n".join(out)
+
+
+def _touches(session, user: User, loaded: taxonomy.Loaded, stable_ids: set[str]) -> dict[str, int]:
+    """What of the owner's an operation on these categories, facets or facet values would reach."""
+    rows = [n for s in stable_ids if (n := loaded.categories.get(s) or loaded.facets.get(s) or loaded.values.get(s))]
+    # An agent's own, once approved, is the owner's. A facet has no origin: only an agent makes one that is not approved.
+    mine = [r for r in rows if r.status != "approved" and getattr(r, "origin", AGENT) == AGENT]
+    return {"nodes": len(rows), "owners": len(rows) - len(mine), "pinned_posts": len(taxonomy.pinned_to(session, loaded, stable_ids))}
+
+
+def _taxonomy_op(session, user: User, run_id: int | None, op: dict) -> str:
+    """One change to the categories or facets. Paths are full paths of names ("AI/RAG").
+
+    What an agent makes is `proposed`. In a trial run it may change anything: the
+    owner sees the trial before it counts. In the active run, a change to what
+    the owner made, approved or pinned posts to is shown first and applied with
+    a confirm token bound to this operation and to the taxonomy as it is."""
+    kind = str(op.get("op", "")).lower()
+    if kind not in TAXONOMY_OPS:
+        raise ValueError(f'Unknown op "{kind}". Use one of: {", ".join(TAXONOMY_OPS)}')
+    if missing := [f for f in TAXONOMY_OPS[kind] if not op.get(f) and op.get(f) is not False]:
+        raise ValueError(f"{kind} needs {' and '.join(missing)}")
+    lock_tree(session, user.id)  # before the tree is read: see lock_tree
+    run = taxonomy_api.editable(session, user, run_id)
+    loaded = taxonomy.load(session, run)
+    text_of = lambda key: str(op.get(key) or "").strip()  # noqa: E731
+
+    def category(key: str):
+        found = loaded.find(text_of(key))
+        if found is None:
+            raise ValueError(f'No category at "{text_of(key)}" in run {run.id}')
+        return found
+
+    def facet():
+        found = next((f for f in loaded.facets.values() if text_of("facet").casefold() in (f.slug, f.name.casefold())), None)
+        if found is None:
+            raise ValueError(f'No facet "{text_of("facet")}" in run {run.id}')
+        return found
+
+    def value(key: str = "value"):
+        found = loaded.facet_value(text_of(key))
+        if found is None:
+            raise ValueError(f'No facet value "{text_of(key)}" in run {run.id}')
+        return found
+
+    # What it touches, what it says when done, and the change itself.
+    touched: set[str] = set()
     if kind == "create":
-        if writes.find_tag(session, user.id, namespace, path) is not None:
-            return f"exists {path}"
-        had = set(writes.tag_paths(session, user.id, namespace))
-        tag = writes.create_tag_path(session, user.id, namespace, path)
-        tag.description = op.get("description")
-        batch_id = writes._save_batch(session, user.id, {"created_tags": sorted(set(writes.tag_paths(session, user.id, namespace)) - had)})
-        session.commit()
-        return f"created {path} (proposed) {_undo_hint(batch_id)}"
-    if kind in ("approve", "reject"):
-        raise ValueError(f"{kind} is the owner's decision: they approve or reject tags in the web app")
-    if kind not in (*GATED_TAG_OPS, "describe"):
-        raise ValueError(f'Unknown op "{kind}". Use create, rename, describe, move, merge or delete')
-    tag = writes.find_tag(session, user.id, namespace, path)
-    if tag is None:
-        raise ValueError(f'No tag at "{path}" in namespace {namespace}')
-    into = None
-    if kind == "merge":
-        into = writes.find_tag(session, user.id, namespace, str(op.get("into", "")))
-        if into is None:
-            raise ValueError(f'No tag at "{op.get("into")}" to merge into')
-    # What the operation touches: the tag alone for describe, else its whole subtree.
-    tree = sorted(((t, p) for t, p in writes.tag_paths(session, user.id, namespace).values()
-                   if t.id == tag.id or (kind != "describe" and tags_api.is_within(str(t.path), str(tag.path)))), key=lambda pair: pair[1])
-    if kind == "delete" and len(tree) > 1 and not op.get("recursive"):
-        raise ValueError("Tag has child tags; pass recursive: true to delete them too")
-    ids = [t.id for t, _ in tree]
-    rows = list(session.scalars(select(ItemTag).where(ItemTag.tag_id.in_(ids)).order_by(ItemTag.item_id, ItemTag.tag_id)))
-    # An agent-made tag the owner approved is the owner's from then on.
-    owners = [p for t, p in tree if t.status == "approved" or (t.origin != writes.AGENT and t.status != "proposed")]
-    by_hand = sum(r.attached_by != writes.AGENT and not r.removed_by_user for r in rows)
-    removed = sum(r.removed_by_user for r in rows)
-    if kind in GATED_TAG_OPS and (owners or by_hand or removed):
-        digest = writes.digest_of("tags", namespace, json.dumps({k: v for k, v in op.items() if k != "confirm"}, sort_keys=True, default=str),
-                                  ids, [(r.item_id, r.tag_id, r.attached_by, r.removed_by_user) for r in rows])
-        if not writes.confirm_ok(user.id, digest, op.get("confirm")):
-            listed = ", ".join(p for _, p in tree[:PREVIEW_PATHS]) + (f", ... {len(tree) - PREVIEW_PATHS} more" if len(tree) > PREVIEW_PATHS else "")
-            return (f"PREVIEW {kind} {path}: nothing changed, later operations not run. It touches {len(tree)} tag(s), "
-                    f"{len(owners)} of them made or approved by the owner, and {len(rows)} tag row(s) on {len({r.item_id for r in rows})} item(s): "
-                    f"by_hand={by_hand} removed_by_owner={removed}.\n  tags: {listed}\n"
-                    f'To apply, send this operation again with "confirm": "{writes.confirm_token(user.id, digest)}" '
-                    f"(valid {writes.CONFIRM_TTL_S // 60} min). It can be undone afterwards.")
-    # The undo batch: the tags as they are, and the item rows the operation changes or drops.
-    if kind == "merge":
-        mine = [r for r in rows if r.tag_id == tag.id]
-        kept, tag_ids = mine + list(session.scalars(select(ItemTag).where(
-            ItemTag.tag_id == into.id, ItemTag.item_id.in_({r.item_id for r in mine})))), [tag.id, into.id]
+        if loaded.find(text_of("path")) is not None:
+            return f"exists {text_of('path')}"
+
+        def change():
+            row = taxonomy.ensure_path(session, run, text_of("path"), text_of("description"), status="proposed", origin=AGENT)
+            if op.get("scorable") is False:
+                taxonomy.update_category(session, run, row.id, {"scorable": False})
+        name = text_of("path")
+    elif kind in ("rename", "describe", "move", "set_scorable", "merge", "delete"):
+        row, name = category("path"), text_of("path")
+        own = str(row.stable_id)
+        touched = set(loaded.branch(own)) if kind in ("move", "delete", "merge") else {own}
+        if kind == "merge":
+            into = category("into")
+            touched.add(str(into.stable_id))
+            change = lambda: taxonomy.merge_category(session, run, row.id, into.id)  # noqa: E731
+            name = f"{name} into {text_of('into')}"
+        elif kind == "delete":
+            redirect = str(category("redirect").stable_id) if text_of("redirect") else None
+            change = lambda: taxonomy.delete_category(session, run, row.id, redirect)  # noqa: E731
+        else:
+            changes = {"rename": lambda: {"name": text_of("name")}, "describe": lambda: {"description": text_of("description")},
+                       "set_scorable": lambda: {"scorable": bool(op["scorable"])},
+                       "move": lambda: {"parent_id": category("parent").id if text_of("parent") else None}}[kind]()
+            change = lambda: taxonomy.update_category(session, run, row.id, changes)  # noqa: E731
+    elif kind == "create_facet":
+        name = text_of("name")
+        change = lambda: taxonomy.save_facet(session, run, {k: op.get(k) for k in ("name", "description", "selection", "values")}, None, AGENT, "proposed")  # noqa: E731
+    elif kind in ("update_facet", "delete_facet"):
+        row, name = facet(), text_of("facet")
+        touched = {str(row.stable_id), *(s for s, v in loaded.values.items() if v.facet_id == row.id)}
+        change = (lambda: taxonomy.delete_facet(session, run, row.id)) if kind == "delete_facet" else (
+            lambda: taxonomy.save_facet(session, run, {k: op[k] for k in ("name", "description", "selection") if op.get(k)}, row.id, AGENT, "proposed"))
+    elif kind == "add_value":
+        row, name = facet(), f"{text_of('facet')}/{text_of('name')}"
+        change = lambda: taxonomy.save_value(session, run, row.id, {"name": op["name"], "description": op["description"]}, AGENT, "proposed")  # noqa: E731
     else:
-        kept, tag_ids = (rows, ids) if kind == "delete" else ([], [])
-    batch_id = writes._save_batch(session, user.id, {
-        "tags": [{c: str(getattr(t, c)) if c == "path" else getattr(t, c) for c in TAG_COLUMNS} for t, _ in tree],
-        "items": [{"id": i} for i in sorted({r.item_id for r in kept})], "tag_ids": tag_ids,
-        "item_tags": [{c: getattr(r, c) for c in writes.ITEM_TAG_COLUMNS} for r in kept]})
-    if kind == "rename":
-        tag.name, tag.slug = str(op["name"]).strip(), tags_api.slugify(str(op["name"]))
-    elif kind == "describe":
-        tag.description = op.get("description")
-    elif kind == "move":
-        parent = str(op.get("parent") or "").strip()
-        target = writes.find_tag(session, user.id, namespace, parent) if parent else None
-        if parent and target is None:
-            raise ValueError(f'No tag at "{parent}" to move under')
-        tags_api.move_tag(session, tag, target)
-    elif kind == "merge":
-        tags_api.merge_tags(session, user, tag, into, restore_removed=False)
-        return f"merged {path} into {op['into']} {_undo_hint(batch_id)}"
-    else:
-        tags_api.delete_tag(tag.id, recursive=bool(op.get("recursive")), user=user, session=session)
-        return f"deleted {path} {_undo_hint(batch_id)}"
-    tags_api._commit(session)
-    return f"{kind} {path}: ok {_undo_hint(batch_id)}"
+        row, name = value(), text_of("value")
+        touched = {str(row.stable_id)}
+        if kind == "delete_value":
+            redirect = str(value("redirect").stable_id) if text_of("redirect") else None
+            change = lambda: taxonomy.delete_values(session, run, [row.id], redirect)  # noqa: E731
+        else:
+            given = {"id": row.id, "name": text_of("name") or row.name, "description": text_of("description") or row.description,
+                     "scorable": op.get("scorable", row.scorable)}
+            change = lambda: taxonomy.save_value(session, run, row.facet_id, given, AGENT, "proposed")  # noqa: E731
+
+    reach = _touches(session, user, loaded, touched)
+    if run.status not in taxonomy.TRIAL_STATUSES and (reach["owners"] or reach["pinned_posts"]):
+        digest = digest_of("taxonomy", json.dumps({k: v for k, v in op.items() if k != "confirm"}, sort_keys=True, default=str),
+                           run.id, repr(loaded.core), taxonomy.decisions_version(session, user.id))
+        if not confirm_ok(user.id, digest, op.get("confirm")):
+            return (f"PREVIEW {kind} {name}: nothing changed, later operations not run. It touches {reach['nodes']} categories, facets or values in the "
+                    f"owner's library, {reach['owners']} of them made or approved by the owner, and {reach['pinned_posts']} posts the owner pinned there. "
+                    f'To apply, send this operation again with "confirm": "{confirm_token(user.id, digest)}" (valid {CONFIRM_TTL_S // 60} min). '
+                    "A trial run (`runs` start) shows the owner the change first.")
+    change()
+    session.commit()
+    return f"{kind} {name}: ok"
 
 
-def _namespace(session, user: User, run: int | None) -> str:
-    return label_runs.get_run(session, user.id, run).namespace if run is not None else DEFAULT_NAMESPACE
+# op -> the fields it cannot do without
+TAXONOMY_OPS = {
+    "create": ("path", "description"), "rename": ("path", "name"), "describe": ("path", "description"), "move": ("path",),
+    "merge": ("path", "into"), "delete": ("path",), "set_scorable": ("path", "scorable"),
+    "create_facet": ("name", "description", "values"), "update_facet": ("facet",), "delete_facet": ("facet",),
+    "add_value": ("facet", "name", "description"), "update_value": ("value",), "delete_value": ("value",)}
 
 
-@mcp.tool(structured_output=False, description="Read or change the tag tree. With no `operations`: the tree with item counts, status and each tag's "
-                      "one-sentence definition. `operations` is a list applied in order, then the new tree is returned:\n"
-                      '  {"op":"create","path":"AI/RAG","description":"Retrieval-augmented generation: ..."}  (new tags are proposed)\n'
+@mcp.tool(name="taxonomy", structured_output=False, description="Read or change the categories and facets. With no `operations`: the tree with "
+                      "counts, status and descriptions, the facets with their values, and lint messages about descriptions that will score badly. "
+                      "`operations` is a list applied in order, then the result is returned:\n"
+                      '  {"op":"create","path":"AI/RAG","description":"Retrieval-augmented generation: ..."}  (missing parents are made too)\n'
                       '  {"op":"rename","path":"AI/RAG","name":"Retrieval"}   {"op":"describe","path":"AI/RAG","description":"..."}\n'
                       '  {"op":"move","path":"AI/RAG","parent":"ML"}  (parent "" = top level)   {"op":"merge","path":"AI/Rag2","into":"AI/RAG"}\n'
-                      '  {"op":"delete","path":"AI/RAG","recursive":false}\n'
-                      "Approving and rejecting tags is the owner's, in the web app. Every change returns `batch=<id>`: "
-                      "`runs` undo reverses it. rename, move, merge and delete apply at once on your own tags (agent-made or "
-                      "still proposed, with no tag row attached by hand); on anything the owner made, approved or attached "
-                      'they return PREVIEW with counts and a token: send the same operation again with "confirm":"c_...". '
-                      "A merge never puts back a tag the owner removed from an item.\n"
-                      "Paths are full paths of names from the root. Write the definition so a yes/no question can be answered "
-                      "from it: it is what `score_labels` asks Jev. Pass `run` to work on a label run's trial tree. "
-                      "Attach tags to items with `query` (... | tag \"AI/RAG\").")
-async def tags(operations: list[dict] | None = None, run: int | None = None) -> str:
+                      '  {"op":"delete","path":"AI/RAG","redirect":"AI"}  (with everything inside; redirect is where its posts go, optional)\n'
+                      '  {"op":"set_scorable","path":"AI","scorable":false}  (false: a container that only groups; nothing is scored into it)\n'
+                      '  {"op":"create_facet","name":"Format","description":"What kind of thing it is","selection":"single",'
+                      '"values":[{"name":"Tutorial","description":"Teaches step by step"}]}\n'
+                      '  {"op":"update_facet","facet":"format","selection":"multi"}   {"op":"delete_facet","facet":"format"}\n'
+                      '  {"op":"add_value","facet":"format","name":"Paper","description":"..."}   {"op":"update_value","value":"format/paper",'
+                      '"description":"..."}   {"op":"delete_value","value":"format/paper","redirect":"format/article"}\n'
+                      "A category says what a post is about (a tree; a post has at most two). A facet says something else about it (its format, its "
+                      "use) and works across all categories. Every one needs a one-line description that a yes/no question can be answered from: "
+                      "it is what `score_labels` asks. What you create is proposed until the owner approves it. Work in a trial (`run`, see `runs`) "
+                      "to reshape the tree: there every operation applies at once. In the owner's library, an operation on what the owner made, "
+                      'approved or pinned posts to returns PREVIEW and a token: send it again with "confirm":"c_...". Changes to the tree have no undo. '
+                      "File posts with `query` (... | label \"AI/RAG\", ... | facet \"format/paper\").")
+async def taxonomy_tool(operations: list[dict] | None = None, run: int | None = None) -> str:
     def work(session, user):
-        namespace = _namespace(session, user, run)
         done = []
         for op in operations or []:
             try:
-                done.append(_tag_op(session, user, namespace, op))
+                done.append(_taxonomy_op(session, user, run, op))
                 if done[-1].startswith("PREVIEW"):
                     session.rollback()
                     break
-            except (ValueError, HTTPException, KeyError) as exc:
+            except (ValueError, HTTPException) as exc:
                 session.rollback()
-                done.append(f"FAILED {op.get('op')} {op.get('path')}: {getattr(exc, 'detail', None) or exc} (later operations not run)")
+                done.append(f"FAILED {op.get('op')} {op.get('path') or op.get('value') or op.get('facet') or ''}: "
+                            f"{getattr(exc, 'detail', None) or exc} (later operations not run)")
                 break
-        return "\n".join([*done, _tree(session, user, namespace)])
+        return "\n".join([*done, _outline(session, user, taxonomy.load(session, taxonomy.get_run(session, user.id, run)))])
 
     return await _call(work)
+
+
+# --- intent -----------------------------------------------------------------
+def _question_line(q: IntentQuestion) -> str:
+    answer = " / ".join(filter(None, [", ".join(q.selected_options), q.answer_text]))
+    options = " options: " + "; ".join(o["label"] for o in q.options) if q.options else ""
+    return (f"question={q.id} [{q.status}] {q.question}{options}" + (f"\n  answer: {answer}" if answer else "")
+            + (f"\n  rule: {q.applied_rule}" if q.applied_rule else "") + (f"\n  parked: @{q.parked_set_name}" if q.parked_set_name else ""))
+
+
+@mcp.tool(name="intent", structured_output=False, description="What the owner wants, asked and remembered. Ask only what the posts cannot tell you and what "
+                      "changes where many of them go. The owner answers in the web app under Organize, in their own time: go on with the rest. "
+                      "`action`:\n"
+                      '  ask_user        `question`; `kind` single, multi or text; `options` [{"label","description"}] for single and multi; `context` one line on '
+                      "why it matters; `samples` up to 6 item ids; `set` the name of a saved @set whose posts wait for the answer; `run`\n"
+                      "  list_questions  `status` open, answered, skipped or all: read answered ones before you label\n"
+                      "  answer          `id` with `selected` (option labels) and/or `text`, when the owner told you the answer in this conversation; `rule`: "
+                      "the rule you made of it\n"
+                      "  skip            `id`\n"
+                      "Replies name the owner's profile file on their own computer. This server cannot read it: read it yourself if you run there.")
+async def intent_tool(action: str = "list_questions", question: str | None = None, kind: str = "single", options: list[dict] | None = None,
+                      context: str | None = None, samples: list[int] | None = None, set: str | None = None, run: int | None = None,
+                      id: int | None = None, text: str | None = None, selected: list[str] | None = None, rule: str | None = None,
+                      status: str = "open") -> str:
+    def work(session, user):
+        if action == "ask_user":
+            made = _ask_owner(session, user, question, kind, options or [], context, samples or [], (set or "").removeprefix("@") or None, run)
+            session.commit()
+            lines = [_question_line(made)]
+        elif action == "list_questions":
+            if status not in (*intent_api.STATUSES, "all"):
+                raise ValueError(f"status is one of: {', '.join(intent_api.STATUSES)}, all")
+            rows = session.scalars(select(IntentQuestion).where(IntentQuestion.user_id == user.id, *([IntentQuestion.status == status] if status != "all" else []))
+                                   .order_by(IntentQuestion.id.desc()).limit(QUESTIONS_MAX)).all()
+            lines = [_question_line(q) for q in rows] or [f"no {status} questions" if status != "all" else "no questions"]
+        elif action in ("answer", "skip"):
+            if id is None:
+                raise ValueError(f"{action} needs id")
+            row = intent_api.find(session, user.id, id)
+            if action == "answer":
+                intent_api.answer(row, text, selected or [], rule)
+            else:
+                row.status, row.answered_at = "skipped", datetime.now(UTC)
+            session.commit()
+            lines = [_question_line(row)]
+        else:
+            raise ValueError("action is one of: ask_user, list_questions, answer, skip")
+        return "\n".join([*lines, f"owner's profile (on their computer, not on this server): {LOCAL_SMRITI_PROFILE_PATH}"])
+
+    return await _call(work)
+
+
+def _ask_owner(session, user: User, question: str | None, kind: str, options: list[dict], context: str | None, samples: list[int],
+               parked: str | None, run_id: int | None) -> IntentQuestion:
+    if not (question or "").strip():
+        raise ValueError("ask_user needs question")
+    if kind not in intent_api.KINDS:
+        raise ValueError(f"kind is one of: {', '.join(intent_api.KINDS)}")
+    choices = [{"label": str(o.get("label") or "").strip(), "description": str(o.get("description") or "").strip()} for o in options]
+    labels = [c["label"] for c in choices]
+    if kind == "text" and choices:
+        raise ValueError("a text question has no options")
+    if kind != "text" and (len(choices) < 2 or not all(labels) or len({*labels}) < len(labels)):
+        raise ValueError(f"a {kind} question needs at least two options, each with its own label")
+    held = set(session.scalars(select(Item.id).where(Item.user_id == user.id, Item.id == func.any(samples))))
+    if missing := [i for i in samples if i not in held]:
+        raise ValueError(f"No item {missing[0]}")
+    if parked and session.scalar(select(ResultSet.id).where(ResultSet.user_id == user.id, ResultSet.name == parked)) is None:
+        raise ValueError(f"No saved set @{parked}")
+    run = taxonomy.get_run(session, user.id, run_id) if run_id is not None else None
+    row = IntentQuestion(user_id=user.id, run_id=run.id if run else None, question=question.strip(), context_summary=(context or "").strip(), kind=kind,
+                         options=choices, sample_item_ids=samples[:SAMPLES_MAX], parked_set_name=parked)
+    session.add(row)
+    session.flush()
+    session.refresh(row)
+    return row
 
 
 # --- edit_item --------------------------------------------------------------
 @mcp.tool(structured_output=False, description="Change one item (id from `query ... | show id`). Any of: `note` (your note; \"\" clears it), `summary` "
                       "(replaces the stored summary; kept as agent-written), `starred`, `read`, `archived` (true/false), "
-                      "`primary_tag` / `secondary_tag` (a tag path: attaches it with that role). The reply ends with `batch=<id>`: "
-                      "`runs` undo with it puts back the note, summary, state and tags this call replaced. For many items use `query` "
-                      "with a write stage. To read an item: query `where id:<id> | show author date body:2000 url tags`.")
+                      "`primary_category` / `secondary_category` (a category path: files it there in that role). The reply ends with `batch=<id>`: "
+                      "`runs` undo with it puts back the note, summary, state and categories this call replaced. For many items use `query` "
+                      "with a write stage. To read an item: query `where id:<id> | explore`.")
 async def edit_item(id: int, note: str | None = None, summary: str | None = None, starred: bool | None = None,
-                    read: bool | None = None, archived: bool | None = None, primary_tag: str | None = None,
-                    secondary_tag: str | None = None) -> str:
+                    read: bool | None = None, archived: bool | None = None, primary_category: str | None = None,
+                    secondary_category: str | None = None) -> str:
     def work(session, user):
         item = session.get(Item, id)
         if item is None or item.user_id != user.id:
             raise ValueError(f"No item {id}")
         now, changed = datetime.now(UTC), []
-        # What this call may replace, kept as one undo batch: the item's state, note and summary, and its tag rows.
-        tag_rows = list(session.scalars(select(ItemTag).where(ItemTag.item_id == item.id, ItemTag.namespace == DEFAULT_NAMESPACE)))
+        # What this call may replace, kept as one undo batch: the item's state, note and summary, and where it is filed.
         before = {"items": [{"id": item.id, "starred": item.starred, "note": item.note,
                              "read_at": item.read_at.isoformat() if item.read_at else None,
                              "archived_at": item.archived_at.isoformat() if item.archived_at else None,
-                             "summary": item.summary, "summary_method": item.summary_method, "summary_status": item.summary_status}],
-                  "tag_ids": [r.tag_id for r in tag_rows], "item_tags": [{c: getattr(r, c) for c in writes.ITEM_TAG_COLUMNS} for r in tag_rows]}
+                             "summary": item.summary, "summary_method": item.summary_method, "summary_status": item.summary_status}]}
         if note is not None:
             item.note = note or None
             changed.append("note")
@@ -270,19 +393,24 @@ async def edit_item(id: int, note: str | None = None, summary: str | None = None
         if archived is not None:
             item.archived_at = (item.archived_at or now) if archived else None
             changed.append("archived")
-        for role, path in (("primary", primary_tag), ("secondary", secondary_tag)):
-            if path:
-                tag = writes.find_tag(session, user.id, DEFAULT_NAMESPACE, path)
-                if tag is None:
-                    raise ValueError(f'No tag at "{path}". Create it with the tags tool first.')
-                before["tag_ids"] = sorted({*before["tag_ids"], tag.id})
-                counts, _ = writes.apply_tags(session, user.id, DEFAULT_NAMESPACE, [(item.id, tag.id, role, None)])
-                changed.append(f"{role}_tag" + (" (skipped: you removed this tag or set it by hand)" if counts["removed_by_you"] or counts["by_hand"] else ""))
+        wanted = [(role, path) for role, path in (("primary", primary_category), ("secondary", secondary_category)) if path]
+        if wanted:
+            taxonomy.lock_tree(session, user.id)
+            loaded = taxonomy.load(session, taxonomy.get_run(session, user.id))
+            before |= taxonomy.snapshot(session, user.id, [item.id], [loaded.run.id])
+            for role, path in wanted:
+                found = loaded.find(path)
+                if found is None:
+                    raise ValueError(f'No category at "{path}". Create it with the taxonomy tool first.')
+                counts = taxonomy.label(session, loaded, [(item.id, str(found.stable_id), role, None)])
+                refused = {"by_hand": "the owner filed it there already", "rejected_by_you": "the owner ruled it out",
+                           "over_limit": "the owner's own categories fill the limit"}
+                changed.append(f"{role}_category" + "".join(f" (skipped: {why})" for k, why in refused.items() if counts[k]))
         if "note" in changed or "summary" in changed:
             reindex(session, [item.id])  # both are searchable
         if not changed:
             return f"item {id}: nothing to change"
-        batch_id = writes._save_batch(session, user.id, before)
+        batch_id = taxonomy.save_batch(session, user.id, before)
         session.commit()
         return f"item {id}: changed {', '.join(changed)} {_undo_hint(batch_id)}"
 
@@ -291,16 +419,21 @@ async def edit_item(id: int, note: str | None = None, summary: str | None = None
 
 # --- add_item ---------------------------------------------------------------
 @mcp.tool(structured_output=False, description="Save a new item: a `url` (Kosha reads the page's title and description itself; https pages only) "
-                      "or a piece of `text`, with an optional `title`, `note` and `tags` (tag paths; attached as agent tags, "
-                      "new ones are created as proposed). The same URL twice is one item. Returns the item id. "
+                      "or a piece of `text`, with an optional `title`, `note` and `categories` (paths that exist, the main one "
+                      "first; `taxonomy` creates new ones). The same URL twice is one item. Returns the item id. "
                       "The item is searchable by keyword at once and by meaning after `jobs` embed.")
 async def add_item(url: str | None = None, text: str | None = None, title: str | None = None, note: str | None = None,
-                   tags: list[str] | None = None) -> str:
+                   categories: list[str] | None = None) -> str:
     def work(session, user):
+        loaded = taxonomy.load(session, taxonomy.get_run(session, user.id))
+        wanted = {path: loaded.find(path) for path in categories or []}
+        if missing := [path for path, found in wanted.items() if found is None]:
+            raise ValueError(f'No category at "{missing[0]}". Create it with the taxonomy tool first. Nothing was added.')
         item, is_new = add_one(session, user.id, url=url, text=text, title=title, note=note)
-        for path in tags or []:
-            tag = writes.find_tag(session, user.id, DEFAULT_NAMESPACE, path) or writes.create_tag_path(session, user.id, DEFAULT_NAMESPACE, path)
-            writes.apply_tags(session, user.id, DEFAULT_NAMESPACE, [(item.id, tag.id, None, None)])
+        if wanted:
+            taxonomy.lock_tree(session, user.id)
+            taxonomy.label(session, loaded, [(item.id, str(found.stable_id), role, None) for found, role in
+                                             zip(wanted.values(), ("primary", "secondary", *["other"] * len(wanted)))])
         session.commit()
         return f"{'added' if is_new else 'already held'} item {item.id}: {(item.title or item.body or item.url or '')[:80]}"
 
@@ -367,50 +500,57 @@ async def jobs(action: str = "status") -> str:
 
 
 # --- runs -------------------------------------------------------------------
-@mcp.tool(structured_output=False, description="Label runs: an experiment gets its own trial tag tree (a namespace), so it never touches the real one. "
-                      "`action`:\n"
-                      "  start    needs `name`, `strategy`; optional `budget_usd` (default: the per-call budget; never over the owner's "
-                      "maximum, and the reply says what you got). Returns the run id to pass as `run` to query and tags\n"
-                      "  status   `run`: coverage (share of saved items with a primary tag), untagged, tags, dollars spent, budget\n"
-                      "  close    `run`: finish it and record final coverage and spend\n"
-                      "  compare  `runs` [a, b, ...]: the same measures side by side\n"
-                      "  promote  `run`: copy its tree into the real one as proposed tags. Returns a preview and a confirm token; "
-                      "call again with `confirm`\n"
-                      "  undo     `batch`: reverse one write (the batch id a `query` write, a `tags` change or `edit_item` returned)\n"
-                      "  list     every run")
+@mcp.tool(structured_output=False, description="Organization runs. The library the owner sees is one run, the active one. A trial is a copy of its "
+                      "categories and facets that you reshape and fill without touching the library; the owner reviews it in the web app. `action`:\n"
+                      "  start     needs `name`, `strategy`; optional `empty` (no categories to begin with), `budget_usd` (default: the per-call "
+                      "budget; never over the owner's maximum, and the reply says what you got). Returns the id to pass as `run` to query and taxonomy\n"
+                      "  status    `run` (default: the active one): coverage (share of saved items in a category), counts, dollars spent, budget\n"
+                      "  close     `run`: you are done and the owner can review it; `discard`: throw it away\n"
+                      "  compare   `runs` [a, b, ...]: the same measures side by side\n"
+                      "  promote   `run`: make it the library, with everything the owner ever filed by hand. Returns a preview and a confirm token: show "
+                      "the owner the numbers, and call again with `confirm` only when they agree\n"
+                      "  rollback  back to the library as it was before the last promote; preview and `confirm` as well\n"
+                      "  undo      `batch`: reverse one write (the batch id a `query` write or `edit_item` returned)\n"
+                      "  list      the active run, the one before it and the open trials; `all`: every run")
 async def runs(action: str, run: int | None = None, name: str | None = None, strategy: str | None = None,
-               budget_usd: float | None = None, runs: list[int] | None = None, batch: int | None = None,
-               confirm: str | None = None) -> str:
+               budget_usd: float | None = None, empty: bool = False, runs: list[int] | None = None, batch: int | None = None,
+               confirm: str | None = None, discard: bool = False, all: bool = False) -> str:
+    def switched(done: str, result: dict) -> str:
+        token = result.pop("confirm_token", None)
+        return f"{done}: {_fmt(result)}" if result["applied"] else f'PREVIEW (nothing changed): {_fmt(result)}\nTo apply, call again with confirm="{token}".'
+
     def work(session, user):
         if action == "start":
             if not name or not strategy:
                 raise ValueError("start needs name and strategy")
-            started = label_runs.start(session, user.id, name, strategy, budget_usd)
-            return (f"run={started.id} namespace={started.namespace} budget_usd={started.params['budget_usd']}. "
-                    f"Pass run={started.id} to query and tags.")
+            started = organization_runs.start(session, user.id, name, strategy, budget_usd, empty)
+            return f"run={started.id} budget_usd={started.params['budget_usd']}. Pass run={started.id} to query and taxonomy."
         if action == "list":
-            rows = session.scalars(select(LabelRun).where(LabelRun.user_id == user.id).order_by(LabelRun.id)).all()
-            return "\n".join(f"run={r.id} {(r.params or {}).get('name')} strategy={r.strategy} {r.status} coverage={r.coverage}" for r in rows) or "no runs"
+            rows = organization_runs.listed(session, user.id) if not all else session.scalars(
+                select(OrganizationRun).where(OrganizationRun.user_id == user.id).order_by(OrganizationRun.id.desc())).all()
+            return "\n".join(_fmt({k: v for k, v in organization_runs.status(session, user.id, r).items()
+                                   if k in ("run", "name", "strategy", "status", "coverage", "spend_usd")}) for r in rows)
         if action == "compare":
             if not runs or len(runs) < 2:
                 raise ValueError("compare needs runs=[a, b]")
-            return label_runs.compare(session, user.id, runs)
+            return organization_runs.compare(session, user.id, runs)
         if action == "undo":
             if batch is None:
                 raise ValueError("undo needs batch")
             undo_batch(session, user.id, batch)
             return f"undone batch {batch}"
-        if run is None:
+        if action == "rollback":
+            return switched("rolled back", organization_runs.rollback(session, user.id, confirm))
+        if action not in ("status", "close", "promote"):
+            raise ValueError("action is one of: start, status, close, compare, promote, rollback, undo, list")
+        if run is None and action != "status":
             raise ValueError(f"{action} needs run")
-        target = label_runs.get_run(session, user.id, run)
+        target = taxonomy.get_run(session, user.id, run)
         if action == "status":
-            return _fmt(label_runs.status(session, user.id, target))
+            return _fmt(organization_runs.status(session, user.id, target))
         if action == "close":
-            return "closed: " + _fmt(label_runs.close(session, user.id, target))
-        if action == "promote":
-            result = label_runs.promote(session, user.id, target, confirm)
-            return ("promoted: " if result["applied"] else "PREVIEW (nothing written): ") + _fmt(result)
-        raise ValueError("action is one of: start, status, close, compare, promote, undo, list")
+            return ("discarded: " if discard else "closed: ") + _fmt(organization_runs.close(session, user.id, target, discard))
+        return switched("promoted", organization_runs.promote(session, user.id, target, confirm))
 
     return await _call(work)
 

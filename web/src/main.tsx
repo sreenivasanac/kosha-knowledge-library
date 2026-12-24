@@ -12,13 +12,15 @@ import { ConsolePage } from './ConsolePage';
 import './index.css';
 import { Landing } from './Landing';
 import { Library } from './Library';
-import { setRouter, validateLibrarySearch } from './nav';
+import { setRouter, validateLibrarySearch, validateOrganizeSearch, validateProposedSearch, validateTaxonomySearch } from './nav';
 import { Onboarding } from './Onboarding';
 import { applyTheme } from './prefs';
 import { publicPageRedirect, resolveEntry, safeNext, tokenPage } from './routing';
 import { SettingsPage } from './SettingsPage';
 import { Shell } from './Shell';
-import { ProposedPage, TagsPage } from './TagsPage';
+import { OrganizePage } from './OrganizePage';
+import { ProposedPage } from './ProposedPage';
+import { TaxonomyPage } from './TaxonomyPage';
 
 /**
  * What the routes need to know before choosing a screen. With `who: 'skip'`
@@ -119,8 +121,10 @@ const routeTree = rootRoute.addChildren([
     createRoute({ getParentRoute: () => appRoute, path: '/archive', validateSearch: validateLibrarySearch, component: () => <Library archived /> }),
     createRoute({ getParentRoute: () => appRoute, path: '/ask', validateSearch: validateLibrarySearch, component: AskPage }),
     createRoute({ getParentRoute: () => appRoute, path: '/console', component: ConsolePage }),
-    createRoute({ getParentRoute: () => appRoute, path: '/tags', component: TagsPage }),
-    createRoute({ getParentRoute: () => appRoute, path: '/proposed', component: ProposedPage }),
+    createRoute({ getParentRoute: () => appRoute, path: '/tags', beforeLoad: () => { throw redirect({ to: '/taxonomy' }); } }),
+    createRoute({ getParentRoute: () => appRoute, path: '/taxonomy', validateSearch: validateTaxonomySearch, component: () => <TaxonomyPage /> }),
+    createRoute({ getParentRoute: () => appRoute, path: '/organize', validateSearch: validateOrganizeSearch, component: () => <OrganizePage /> }),
+    createRoute({ getParentRoute: () => appRoute, path: '/proposed', validateSearch: validateProposedSearch, component: () => <ProposedPage /> }),
     createRoute({ getParentRoute: () => appRoute, path: '/settings', validateSearch: (s: Record<string, unknown>) => ({ tab: text(s.tab), q: text(s.q) }), component: SettingsPage }),
   ]),
 ]);

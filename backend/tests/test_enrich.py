@@ -129,6 +129,24 @@ def test_media_summary_is_part_of_the_item_text(session, user):
     assert plain.content_hash == hashlib.sha256("\x1fplain".encode()).hexdigest()
 
 
+def test_a_long_post_leaves_room_for_what_was_learned_elsewhere(session, user):
+    """The one 2,000-character cut comes after media, links, described lines and the agent's note are added."""
+    item = _item(session, user, "1", "Long post. " + "opinion " * 311, evidence={"describe": ["A walkthrough of index tuning."]},
+                 agent_note="Kept for the HNSW parameters.", note="my private remark")
+    assert len(item.body) == 2499
+    session.add_all([
+        ItemMedia(item_id=item.id, source_key="p", type="photo", position=0, alt_text="Slide one", extract_kind="description",
+                  extract_status="done", extract_text="A chart of recall against latency."),
+        ItemLink(item_id=item.id, url="https://example.org", domain="example.org", title="Tuning guide", description="How to pick m.", position=0)])
+    session.commit()
+    read = item_texts(session, user.id, [item.id])[item.id]
+    assert len(read) <= 2000 and read.startswith("Long post.")
+    for learned in ("Slide one", "A chart of recall against latency.", "Tuning guide", "How to pick m.", "A walkthrough of index tuning.",
+                    "Kept for the HNSW parameters."):
+        assert learned in read, learned
+    assert "my private remark" not in read
+
+
 def test_new_items_get_previews_and_translations_on_their_settings(session, user, monkeypatch):
     calls = []
     monkeypatch.setattr(link_previews, "fill", lambda session, user_id, ids: calls.append(("links", ids)) or {})

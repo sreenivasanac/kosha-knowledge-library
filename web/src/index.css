@@ -133,6 +133,8 @@
 
 /* One radius scale (the values the screens already used). Not `inline`, so a scope can change it. */
 @theme {
+  /* The sidebar docks from here (Shell.tsx reads the same width): 256px of it leave 704px, enough for the 680px reading column. */
+  --breakpoint-lg: 60rem;
   --radius-sm: 0.25rem;
   --radius-md: 0.375rem;
   --radius-lg: 0.5rem;
@@ -193,5 +195,14 @@ button:disabled {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* iOS zooms the page into a focused field whose text is under 16px. Outside the layers, so no size class on one field undoes it. */
+@media (width < 40em) {
+  input:not([type='checkbox'], [type='radio']),
+  select,
+  textarea {
+    font-size: 16px;
   }
 }

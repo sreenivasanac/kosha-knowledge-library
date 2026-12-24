@@ -125,7 +125,7 @@ function AiStep() {
   return (
     <>
       <p className="rounded-md bg-accent px-3 py-2 text-sm">
-        <span className="font-semibold">All of these are optional.</span> Without any key, {APP_NAME} still captures, searches by keyword and lets you tag by hand.
+        <span className="font-semibold">All of these are optional.</span> Without any key, {APP_NAME} still captures, searches by keyword and lets you file posts by hand.
       </p>
       <Part title="Keys">
         <ApiKeys />

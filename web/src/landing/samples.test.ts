@@ -1,12 +1,12 @@
 import { expect, test } from 'vitest';
-import { EXAMPLES, SAMPLE_POSTS, searchSample, tagCount } from './samples';
+import { EXAMPLES, SAMPLE_POSTS, searchSample, categoryCount } from './samples';
 
 const ids = (q: string, mode?: Parameters<typeof searchSample>[1]) => searchSample(q, mode).posts.map((p) => p.id);
 
 test('qualifiers narrow the sample', () => {
   expect(ids('from:maya has:video')).toEqual([1, 3]);
-  expect(ids('#AI/RAG likes:>500')).toEqual([2, 6, 11]);
-  expect(ids('-#AI')).toEqual([5, 8, 9, 10]);
+  expect(ids('category:AI/RAG likes:>500')).toEqual([2, 6, 11]);
+  expect(ids('-category:AI')).toEqual([5, 8, 9, 10]);
   expect(ids('')).toHaveLength(SAMPLE_POSTS.length);
 });
 
@@ -29,6 +29,6 @@ test('every example returns something in its own mode', () => {
   for (const e of EXAMPLES) expect(searchSample(e.query, e.mode).posts.length).toBeGreaterThan(0);
 });
 
-test('a tag counts what sits beneath it', () => {
-  expect(tagCount('AI')).toBe(8);
+test('a category counts what sits beneath it', () => {
+  expect(categoryCount('AI')).toBe(8);
 });

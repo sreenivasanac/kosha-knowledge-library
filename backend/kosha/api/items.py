@@ -5,12 +5,10 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, select, tuple_, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, object_session
 
-from kosha import storage
-from kosha.api.tags import attach_tag, detach_tag, get_item, move_tag
+from kosha import runs, storage, taxonomy_service
 from kosha.auth import current_user
 from kosha.config import DEFAULT_PAGE_SIZE, PAGE_SIZES
 from kosha.db import get_session
@@ -19,7 +17,7 @@ from kosha.search.embeddings import EmbeddingError
 from kosha.search.engine import MODES, search
 from kosha.search.index import reindex
 from kosha.search.query import QueryError
-from kosha.models import DeletedItem, Item, ItemMedia, ItemRelation, ItemTag, ListItem, Tag, UndoBatch, User
+from kosha.models import DeletedItem, Item, ItemMedia, ItemRelation, ListItem, UndoBatch, User
 from kosha.schemas import BulkIn, BulkOut, ItemDetailOut, ItemOut, ItemPage, ItemPatch
 from kosha.serialize import serialize_items, thread_items
 
@@ -29,9 +27,15 @@ log = logging.getLogger(__name__)
 # ItemPatch field -> the Item column it changes
 PATCH_COLUMNS = {"starred": "starred", "note": "note", "read": "read_at", "archived": "archived_at"}
 # Item columns an undo batch may hold (the MCP `edit_item` tool also replaces the summary)
-UNDO_ITEM_COLUMNS = ("starred", "note", "read_at", "archived_at", "summary", "summary_method", "summary_status")
+UNDO_ITEM_COLUMNS = ("starred", "note", "read_at", "archived_at", "summary", "summary_method", "summary_status", "agent_note", "evidence")
 UNDO_DATETIME_COLUMNS = ("read_at", "archived_at")
-ITEM_TAG_COLUMNS = ("item_id", "tag_id", "namespace", "role", "attached_by", "confidence", "removed_by_user")
+
+
+def get_item(session: Session, user: User, item_id: int) -> Item:
+    item = session.get(Item, item_id)
+    if item is None or item.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Item not found")
+    return item
 
 
 def apply_patch(item: Item, patch: ItemPatch, now: datetime) -> None:
@@ -58,6 +62,10 @@ def list_items(
     snapshot_id: int | None = Query(None, description="From the first page of a ranked search, to page through it"),
     rerank: Literal["none", "voyage", "jev"] = Query("none", description="Paid second stage on the top 50 of a ranked search"),
     weak: bool = Query(False, description="Also show the weaker matches a ranked search leaves out (see weak_hidden)"),
+    run_id: int | None = Query(None, description="Read `category:`, `state:` and each item's filing as in this organization run"),
+    diff_against: int | None = Query(None, description="Also say how each item's filing differs from this run (`diff`)"),
+    arrived_in: int | None = Query(None, description="Only what `run_id` put in this category or inside it, compared with `diff_against`"),
+    no_arrival: bool = Query(False, description="Only items that differ from `diff_against`, are filed, and are in no category they were not in before"),
     page: int = Query(1, ge=1),
     page_size: int = Query(DEFAULT_PAGE_SIZE, description=f"One of {PAGE_SIZES}"),
     user: User = Depends(current_user),
@@ -72,10 +80,21 @@ def list_items(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"page_size must be one of {PAGE_SIZES}")
     if mode is not None and mode not in MODES:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"mode must be one of {MODES}")
+    run = taxonomy_service.get_run(session, user.id, run_id)
+    changes = runs.diff(session, user.id, run.id, diff_against) if diff_against is not None else None
+    where = []
+    if arrived_in is not None:
+        if diff_against is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "arrived_in needs diff_against")
+        where.append(Item.id.in_(runs.arrived_in(session, user.id, run.id, diff_against, arrived_in)))
+    if no_arrival:
+        if diff_against is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "no_arrival needs diff_against")
+        where.append(Item.id.in_(runs.no_arrival(session, user.id, run.id, diff_against)))
     if q is None and sort is None:
-        items, total = fetch_page(session, user.id, conditions(filters), page, page_size)
+        items, total = fetch_page(session, user.id, [*conditions(filters), *where], page, page_size)
         return {
-            "items": serialize_items(session, user.id, items), "page": page, "page_size": page_size,
+            "items": serialize_items(session, user.id, items, run_id=run.id, changes=changes), "page": page, "page_size": page_size,
             "total": total, "pages": math.ceil(total / page_size),
         }
     # With a query, saved/archived scope comes from the query (`is:archived`,
@@ -83,14 +102,14 @@ def list_items(
     sent = filters.model_copy(update={k: None for k in ("is_saved", "archived") if k not in filters.model_fields_set})
     try:
         found = search(session, user.id, q or "", mode=mode, sort=sort, page=page, page_size=page_size,
-                       snapshot_id=snapshot_id, rerank=rerank, weak=weak, extra_where=conditions(sent),
-                       extra_key=sent.model_dump_json(exclude_none=True))
+                       snapshot_id=snapshot_id, rerank=rerank, weak=weak, extra_where=[*conditions(sent), *where],
+                       extra_key=f"{sent.model_dump_json(exclude_none=True)}|{run.id}|{diff_against}|{arrived_in}|{no_arrival}", run_id=run.id, moved=changes)
     except QueryError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, exc.as_dict()) from None
     except EmbeddingError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"Semantic search is unavailable: {exc}") from None
     session.commit()  # the snapshot, the recent search and any ledger row
-    rows = serialize_items(session, user.id, found["items"])
+    rows = serialize_items(session, user.id, found["items"], run_id=run.id, changes=changes)
     for row in rows:
         row["snippet"], row["score"] = found["snippets"].get(row["id"]), found["scores"].get(row["id"])
     return {
@@ -121,38 +140,15 @@ def bulk(body: BulkIn, user: User = Depends(current_user), session: Session = De
     """Apply the same change to many items. The state before the change is
     saved as an undo batch."""
     items = session.scalars(select(Item).where(Item.user_id == user.id, Item.id.in_(body.ids))).all()
-    ids = [i.id for i in items]
-    tag_ids = sorted(set(body.add_tag_ids) | set(body.remove_tag_ids))
-    tags = {t.id: t for t in session.scalars(select(Tag).where(Tag.user_id == user.id, Tag.id.in_(tag_ids)))}
-    if len(tags) != len(tag_ids):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Tag not found")
-
     # Only what this action changes is kept for undo, so that undoing it does
-    # not also revert a later edit to a field or a tag it never touched.
+    # not also revert a later edit to a field it never touched.
     columns = [column for name, column in PATCH_COLUMNS.items()
                if name in body.model_fields_set and (name == "note" or getattr(body, name) is not None)]
     plain = lambda value: value.isoformat() if isinstance(value, datetime) else value  # noqa: E731
-    # The item_tags rows as they are now; bulk tagging only ever uses the role
-    # "other", so no other tag's row changes.
-    rows_before = {(row.item_id, row.tag_id): {c: getattr(row, c) for c in ITEM_TAG_COLUMNS} for row in session.scalars(
-        select(ItemTag).where(ItemTag.item_id.in_(ids), ItemTag.tag_id.in_(tag_ids)))}
-    before = {"items": [{"id": i.id, **{c: plain(getattr(i, c)) for c in columns}} for i in items], "tag_ids": tag_ids}
-    changed: set[tuple[int, int]] = set()  # (item, tag) pairs this action attached or detached
+    before = {"items": [{"id": i.id, **{c: plain(getattr(i, c)) for c in columns}} for i in items]}
     now = datetime.now(UTC)
     for item in items:
         apply_patch(item, body, now)
-        for tag_id in body.add_tag_ids:
-            existing = session.get(ItemTag, (item.id, tag_id))
-            if existing is None or existing.removed_by_user:
-                attach_tag(session, item.id, tags[tag_id])
-                changed.add((item.id, tag_id))
-        for tag_id in body.remove_tag_ids:
-            existing = session.get(ItemTag, (item.id, tag_id))
-            if existing is not None and not existing.removed_by_user:
-                detach_tag(session, item.id, tag_id)
-                changed.add((item.id, tag_id))
-    before["tag_pairs"] = sorted(changed)
-    before["item_tags"] = [rows_before[pair] for pair in before["tag_pairs"] if pair in rows_before]
     batch = UndoBatch(user_id=user.id, before=before)
     session.add(batch)
     session.commit()
@@ -170,57 +166,14 @@ def undo_batch(session: Session, user_id: int, batch_id: int) -> None:
     before = batch.before
     ids = [row["id"] for row in before["items"]]
     for row in before["items"]:
-        # Only the columns the batch recorded go back (none for a pipeline tag write: only tag rows changed).
+        # Only the columns the batch recorded go back (none for a change of filing).
         values = {c: datetime.fromisoformat(row[c]) if c in UNDO_DATETIME_COLUMNS and row[c] else row[c]
                   for c in UNDO_ITEM_COLUMNS if c in row}
         if values:
             session.execute(update(Item).where(Item.id == row["id"], Item.user_id == user_id).values(**values))
     reindex(session, ids)  # notes are searchable
-    # An agent's change to the tag tree (MCP `tags`): tags it created go, and
-    # tags it renamed, moved, merged or deleted are put back as they were,
-    # parents first; their item rows follow below.
-    try:
-        if before.get("created_tags"):
-            # Deleting a tag cascades to its children: tags added beneath a created one since are not this batch's to drop.
-            if session.scalar(select(Tag.id).where(Tag.user_id == user_id, Tag.parent_id.in_(before["created_tags"]),
-                                                   Tag.id.not_in(before["created_tags"])).limit(1)) is not None:
-                session.rollback()
-                raise HTTPException(status.HTTP_409_CONFLICT, "Cannot undo: tags were added beneath a tag this change created; move or delete them first")
-            session.execute(delete(Tag).where(Tag.user_id == user_id, Tag.id.in_(before["created_tags"])))
-        for row in sorted(before.get("tags", []), key=lambda r: r["path"].count(".")):
-            tag = session.get(Tag, row["id"])
-            if tag is None:
-                session.add(Tag(user_id=user_id, **row))
-            elif tag.user_id == user_id:
-                if str(tag.path) != row["path"]:
-                    # Moved since: go back through move_tag, so tags added beneath it afterwards get their paths rewritten too.
-                    move_tag(session, tag, session.get(Tag, row["parent_id"]) if row["parent_id"] else None)
-                for column, value in row.items():
-                    setattr(tag, column, value)
-            session.flush()
-    except IntegrityError:
-        session.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "Cannot undo: a tag with the same name now exists in that place") from None
-    if before["tag_ids"]:
-        # A bulk action lists the (item, tag) pairs it changed; other writers replace every row of their items and tags.
-        pairs = before.get("tag_pairs")
-        if pairs is None:
-            session.execute(delete(ItemTag).where(ItemTag.item_id.in_(ids), ItemTag.tag_id.in_(before["tag_ids"])))
-        elif pairs:
-            session.execute(delete(ItemTag).where(tuple_(ItemTag.item_id, ItemTag.tag_id).in_([tuple(p) for p in pairs])))
-        # Tags and items may have been deleted since; their rows are not restored.
-        tag_ids = [row["tag_id"] for row in before["item_tags"]]
-        live_tags = set(session.scalars(select(Tag.id).where(Tag.user_id == user_id, Tag.id.in_(tag_ids))))
-        live_items = set(session.scalars(select(Item.id).where(Item.user_id == user_id, Item.id.in_(ids))))
-        for row in before["item_tags"]:
-            if row["tag_id"] not in live_tags or row["item_id"] not in live_items:
-                continue
-            if row["role"] != "other" and not row["removed_by_user"]:
-                # Another tag may have taken the role since: it steps down.
-                session.execute(update(ItemTag).where(
-                    ItemTag.item_id == row["item_id"], ItemTag.namespace == row["namespace"],
-                    ItemTag.role == row["role"]).values(role="other"))
-            session.add(ItemTag(**row))
+    if "filing" in before:  # categories, facets and rulings
+        taxonomy_service.restore(session, batch)
     if before.get("list"):  # the pipeline `list` stage: take out what it appended
         session.execute(delete(ListItem).where(ListItem.list_id == before["list"]["id"],
                                                ListItem.item_id.in_(before["list"]["added"])))

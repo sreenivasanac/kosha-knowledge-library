@@ -1,4 +1,5 @@
 """Health, removals, list order, and the request/login/CSRF guards."""
+import importlib.util
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -8,11 +9,13 @@ from sqlalchemy import select
 
 from kosha import auth
 from kosha.app import app, create_app
-from kosha.config import CSRF_HEADER, CSRF_HEADER_VALUE, LOGIN_MAX_FAILURES, MAX_BODY_BYTES, get_settings
+from kosha.config import BACKEND_DIR, CSRF_HEADER, CSRF_HEADER_VALUE, LOGIN_MAX_FAILURES, MAX_BODY_BYTES, get_settings
 from kosha.media import _download, allowed_url
-from kosha.models import DeletedItem, Item, ItemMedia, ItemTag, Setting, Tag, User
+from kosha.models import DeletedItem, Item, ItemMedia, Setting, User
 from kosha.parsers.x_graphql import parse_timeline
+from kosha.search.query import parse
 from kosha.sync.scheduler import run_due
+from tests.helpers import category, filed
 from tests.xfix import NOV_10, entry, envelope, sort_index, timeline, tweet
 
 LOGIN = {"email": "admin@example.test", "password": "test-password"}
@@ -128,18 +131,37 @@ def test_folder_page_without_folder_id_keeps_main_order():
     assert parse_timeline(page, {}, in_folder=False).items[0].saved_order is not None
 
 
-def test_undo_survives_deleted_tags_and_taken_roles(client, session, user):
+@pytest.mark.parametrize(("old", "new"), [
+    ("#ai rerankers -#spam", "category:ai rerankers -category:spam"),
+    ('#"Coding agents" (#=ai/rag OR primary:#ml/*)', 'category:"Coding agents" (=category:ai/rag OR category:ml)'),
+    ('#"Research(2026)" #"a,b"', 'category:"Research(2026)" category:"a,b"'),  # a bracket ends an unquoted term
+    ("is:untagged tags:0 tagged-by:ai -tagged-by:human", "state:uncategorized state:uncategorized origin:classifier -origin:human"),
+    ('tag-status:proposed folder:"To read" #ai', 'folder:"To read" category:ai'),
+    # What is quoted, or a regex, is text to find and not a tag term.
+    ('"issue #42 fixed" #bugs', '"issue #42 fixed" category:bugs'),
+    ('-"a  tags:0 b" note:"see #7 is:untagged"', '-"a  tags:0 b" note:"see #7 is:untagged"'),
+    ("/fix #\\d+/ #bugs", "/fix #\\d+/ category:bugs"),
+    ("c# a#b", "c# a#b"),
+])
+def test_a_stored_search_keeps_its_meaning_without_tags(old, new):
+    """Migration 0006 rewrites saved views and recent searches."""
+    spec = importlib.util.spec_from_file_location("m0006", BACKEND_DIR / "alembic/versions/0006_option_2b_taxonomy.py")
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    assert migration.new_query(old) == new
+    parse(new)
+
+
+def test_undo_survives_deleted_categories(client, session, user):
     client.post("/api/captures", json=envelope("bookmarks_page", timeline([entry("1", tweet("1", "Post"), sort_index(NOV_10))])))
     item_id = client.get("/api/items").json()["items"][0]["id"]
-    first, second, gone = (client.post("/api/tags", json={"name": n}).json()["id"] for n in ("first", "second", "gone"))
-    client.put(f"/api/items/{item_id}/tags/{first}", json={"role": "primary"})
-    client.put(f"/api/items/{item_id}/tags/{gone}", json={"role": "other"})
-    batch = client.post("/api/items/bulk", json={"ids": [item_id], "remove_tag_ids": [first, gone]}).json()["undo_batch_id"]
-    client.put(f"/api/items/{item_id}/tags/{second}", json={"role": "primary"})  # the role is taken meanwhile
-    client.delete(f"/api/tags/{gone}")
+    first, second, gone = (category(client, n)["id"] for n in ("first", "second", "gone"))
+    client.post("/api/items/filing", json={"ids": [item_id], "categories": [{"id": first, "role": "primary"}, {"id": gone, "role": "secondary"}]})
+    batch = client.post("/api/items/filing", json={"ids": [item_id], "categories": [{"id": second, "role": "primary"}], "replace": True}).json()["undo_batch_id"]
+    assert filed(client, item_id) == {"second": ("primary", "human")}
+    assert client.delete(f"/api/taxonomy/categories/{gone}").status_code == 200  # nothing is pinned there now
     assert client.post(f"/api/undo/{batch}").status_code == 204
-    roles = {session.get(Tag, t.tag_id).name: t.role for t in session.scalars(select(ItemTag).where(ItemTag.item_id == item_id))}
-    assert roles == {"first": "primary", "second": "other"}
+    assert filed(client, item_id) == {"first": ("primary", "human")}
 
 
 def test_media_downloads_stay_on_allowed_hosts(tmp_path):

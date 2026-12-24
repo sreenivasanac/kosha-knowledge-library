@@ -3,7 +3,7 @@ export const APP_NAME = 'Kosha';
 export const APP_TAGLINE = 'Your saved posts, searchable and organised';
 /** The landing page's headline and the description search engines show. Keep index.html's meta tags in step. */
 export const HERO_LINE = 'Your bookmarks, organised the way you would have.';
-export const APP_DESCRIPTION = 'Kosha is a free, open-source library for your X bookmarks and LinkedIn saves. It files every post, picture and video under the tags you would have chosen, searches by word, by meaning or by question, and runs on your own server.';
+export const APP_DESCRIPTION = 'Kosha is a free, open-source library for your X bookmarks and LinkedIn saves. It files every post, picture and video under the categories you would have chosen, searches by word, by meaning or by question, and runs on your own server.';
 
 export const REPO_URL = 'https://github.com/sreenivasanac/kosha-knowledge-library';
 export const LICENSE_NAME = 'MIT';
@@ -78,8 +78,8 @@ export const SYNC_POLL_MS = 60_000;
 /** How often the Archive page asks the extension for removal progress. */
 export const REMOVAL_POLL_MS = 2000;
 
-/** Colours offered for tags on the tag management page. */
-export const TAG_COLORS = ['#2F3FB8', '#0E7C86', '#1F7A4D', '#B7791F', '#B3261E', '#8E3B9E', '#5B6675'];
+/** Colours offered for categories. */
+export const CATEGORY_COLORS = ['#2F3FB8', '#0E7C86', '#1F7A4D', '#B7791F', '#B3261E', '#8E3B9E', '#5B6675'];
 
 export const STORAGE_KEYS = {
   sidebar: 'kosha.sidebar',

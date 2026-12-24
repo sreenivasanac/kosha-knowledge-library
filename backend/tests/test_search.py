@@ -6,17 +6,17 @@ import pytest
 from sqlalchemy import func, select
 
 from kosha.config import EMBEDDING_DIM
+from kosha import taxonomy_service as taxonomy
 from kosha.models import (
     Collection,
     Item,
+    ItemEvalState,
     ItemCollection,
     ItemEmbedding,
     ItemLink,
     ItemMedia,
     ItemRelation,
-    ItemTag,
     ResultSet,
-    Tag,
 )
 from kosha.search import engine
 from kosha.search.embeddings import DOC_MODEL
@@ -74,15 +74,23 @@ def library(session, user):
     session.add(folder)
     session.flush()
     session.add(ItemCollection(item_id=repo.id, collection_id=folder.id))
-    ai = Tag(user_id=user.id, name="AI", slug="ai", path="1", id=1)
-    session.add(ai)
-    session.flush()
-    rag_tag = Tag(user_id=user.id, name="RAG", slug="rag", path="1.2", id=2, parent_id=1)
-    session.add(rag_tag)
-    session.flush()
-    session.add(ItemTag(item_id=rag.id, tag_id=2, role="primary", attached_by="agent", confidence=0.7))
-    session.add(ItemTag(item_id=pg.id, tag_id=1, attached_by="human"))
-    session.add(ItemTag(item_id=video.id, tag_id=2, removed_by_user=True))
+    # rag: filed by an agent; pg: by the owner; video: judged, and the owner said no; repo: left out on purpose
+    run = taxonomy.get_run(session, user.id)
+    taxonomy.ensure_path(session, run, "AI/RAG", "Retrieval augmented generation.", status="approved", origin="human")
+    taxonomy.save_facet(session, run, {"name": "Use", "description": "What for.", "values": [
+        {"name": "Try", "description": "Try it."}, {"name": "Read", "description": "Read it."}]})
+    taxonomy.save_facet(session, run, {"name": "Format", "description": "What it is.", "selection": "single", "values": [
+        {"name": "Demo", "description": "A demo."}]})
+    now = taxonomy.load(session, run)
+    ai_id, rag_id = (str(now.find(p).stable_id) for p in ("AI", "AI/RAG"))
+    use = {v: str(now.facet_value(v).stable_id) for v in ("use/try", "use/read", "format/demo")}
+    taxonomy.label(session, now, [(rag.id, rag_id, "primary", 0.7), (rag.id, use["use/try"], None, None), (pg.id, use["use/read"], None, None),
+                                  (video.id, use["use/try"], None, None), (video.id, use["format/demo"], None, None)])
+    taxonomy.decide(session, user.id, [pg.id], now, kind="category", stable_id=ai_id)
+    taxonomy.decide(session, user.id, [video.id], now, kind="category", stable_id=rag_id, decision="rejected")
+    taxonomy.decide(session, user.id, [repo.id], now, kind="state", pinned_state="skipped")
+    taxonomy.apply_rulings(session, user.id, [pg.id, video.id, repo.id])
+    session.add(ItemEvalState(item_id=quoting.id, user_id=user.id, run_id=run.id, evaluated_hash="h", near_misses=[[rag_id, 0.7]]))
     reindex(session)
     session.commit()
     return {"pg": pg.id, "rag": rag.id, "video": video.id, "repo": repo.id, "quoting": quoting.id,
@@ -117,21 +125,28 @@ def found(session, user, q):
     ("note:todo", {"video"}),
     ("title:rag", {"rag"}),
     ("the", {"pg", "rag", "video", "repo", "quoting", "long"}),  # only stop words: no constraint
-    # tags
-    ("#ai", {"pg", "rag"}),
-    ("#=ai", {"pg"}),
-    ("#ai/*", {"rag"}),
-    ("#rag", {"rag"}),  # a unique leaf name; the removed tag on the video does not count
-    ("-#ai", {"video", "repo", "quoting", "long"}),
-    ("primary:#rag", {"rag"}),
-    ("secondary:#rag", set()),
-    ("tags:0", {"video", "repo", "quoting", "long"}),
-    ("is:untagged", {"video", "repo", "quoting", "long"}),
-    ("tags:>0", {"pg", "rag"}),
-    ("tagged-by:ai", {"rag"}),
-    ("tagged-by:human", {"pg"}),
-    ("tagged-by:ai #ai conf:<0.85", {"rag"}),
-    ("tagged-by:human #rag", set()),  # the modifiers bind to the same tag row
+    # filing
+    ("category:ai", {"pg", "rag"}),
+    ("=category:ai", {"pg"}),
+    ("category:ai/rag", {"rag"}),
+    ("category:rag", {"rag"}),  # a leaf name that only one category has
+    ("-category:ai", {"video", "repo", "quoting", "long"}),
+    ("facet:use/try", {"rag", "video"}),
+    ("facet:use/try facet:use/read", {"rag", "video", "pg"}),  # two values of one facet: either
+    ("facet:use/try facet:format/demo", {"video"}),            # two facets: both
+    ("facet:use/try -facet:format/demo", {"rag"}),
+    ("category:ai facet:use/try", {"rag"}),
+    ("state:placed", {"pg", "rag"}),
+    ("state:facet_only", {"video"}),
+    ("state:skipped", {"repo"}),
+    ("state:unplaced", {"quoting"}),
+    ("state:unscored", {"long"}),
+    ("state:uncategorized", {"quoting", "long"}),
+    ("origin:agent", {"rag", "pg", "video"}),
+    ("origin:human", {"pg"}),
+    ("origin:agent category:ai conf:<0.85", {"rag"}),
+    ("origin:human category:ai/rag", set()),  # the modifiers bind to the same filing
+    ("origin:human facet:use/read", set()),
     ("conf:>0.9", set()),
     # people and structure
     ("from:bob", {"rag", "video"}),
@@ -199,7 +214,7 @@ def test_id_list_set_and_compile_errors(session, user, library, client):
     assert listed(q='list:"To read"') == [library["repo"], library["long"], library["pg"]]
     assert listed(q='list:"To read" sort:saved') == [library["long"], library["repo"], library["pg"]]
     assert listed(q='list:"To read"', sort="saved-asc") == [library["pg"], library["repo"], library["long"]]
-    for q, position in (("x #nope", 2), ("@nope", 0)):
+    for q, position in (("x category:nope", 11), ("@nope", 0)):
         with pytest.raises(QueryError) as caught:
             compile_filter(session, user.id, parse(q))
         assert caught.value.position == position
@@ -316,23 +331,27 @@ def test_suggest(session, user, client, library):
     middle = rows("from:b is:starred", cursor=6)
     assert middle["replace_range"] == [5, 6] and [(s["insert"], s["count"]) for s in middle["suggestions"]] == [("@bob", 1)]
 
-    tags = {s["insert"]: s["count"] for s in rows("#")["suggestions"]}
-    assert tags == {"#AI": 2, "#AI/*": 1, "#AI/RAG": 1}
-    assert [s["insert"] for s in rows("from:bob #ra")["suggestions"]] == ["#AI/RAG"]
+    named = {s["insert"]: s["count"] for s in rows("category:")["suggestions"]}
+    assert named == {"AI": 2, "AI/RAG": 1}
+    assert [(s["insert"], s["count"]) for s in rows("from:bob category:ra")["suggestions"]] == [("AI/RAG", 1)]
+    assert [(s["insert"], s["count"]) for s in rows("facet:")["suggestions"]] == [("use/try", 2), ("use/read", 1), ("format/demo", 1)]
+    assert [(s["insert"], s["count"]) for s in rows("from:ada facet:us")["suggestions"]] == [("use/try", 0), ("use/read", 1)]
     # Most items first, counted inside the current result; a later path segment matches too.
-    session.add(Tag(user_id=user.id, name="Zoo", slug="zoo", path="3", id=3))
-    session.flush()
-    session.add_all([ItemTag(item_id=library[name], tag_id=3) for name in ("pg", "rag", "video", "repo")])
+    run = taxonomy.get_run(session, user.id)
+    zoo = taxonomy.create_category(session, run, "Zoo", "Animals.")
+    taxonomy.label(session, taxonomy.load(session, run), [(library[name], str(zoo.stable_id), None, None) for name in ("pg", "rag", "video", "quoting")])
     session.commit()
-    assert [s["insert"] for s in rows("#")["suggestions"]][:2] == ["#Zoo", "#AI"]
-    assert [s["insert"] for s in rows("from:dee #")["suggestions"]][0] == "#AI"
-    assert [s["insert"] for s in rows("#rag")["suggestions"]] == ["#AI/RAG"]
-    session.delete(session.get(Tag, 3))  # its item rows go with it
+    assert [s["insert"] for s in rows("category:")["suggestions"]][:2] == ["Zoo", "AI"]
+    assert [s["insert"] for s in rows("from:dee category:")["suggestions"]][0] == "AI"
+    assert [s["insert"] for s in rows("category:rag")["suggestions"]] == ["AI/RAG"]
+    taxonomy.delete_category(session, run, zoo.id)
     session.commit()
+    stands = {s["insert"]: s["count"] for s in rows("state:")["suggestions"]}
+    assert stands == {"uncategorized": 2, "placed": 2, "facet_only": 1, "unplaced": 1, "unscored": 1, "skipped": 1}
     assert {s["insert"]: s["count"] for s in rows("domain:")["suggestions"]} == {"github.com": 1, "blog.example.com": 1}
     assert rows("folder:")["suggestions"][0] == {"insert": '"Coding with AI"', "label": "Coding with AI", "count": 1, "kind": "value"}
     states = {s["insert"]: s["count"] for s in rows("is:")["suggestions"]}
-    assert states["starred"] == 1 and states["untagged"] == 4 and states["archived"] == 1
+    assert states["starred"] == 1 and "moved" not in states and states["archived"] == 1
     assert {s["insert"]: s["count"] for s in rows("from:bob has:")["suggestions"]}["transcript"] == 1
     assert {s["insert"]: s["count"] for s in rows("type:v")["suggestions"]} == {"video": 1}
     assert {s["insert"]: s["count"] for s in rows("lang:")["suggestions"]} == {"en": 5, "de": 1}
@@ -351,11 +370,11 @@ def test_suggest(session, user, client, library):
 
 
 def test_parse_route_and_saved_views(client, library):
-    parsed = client.post("/api/search/parse", json={"q": "pgvector from:@ada  -#ai"}).json()
-    assert parsed["ok"] and parsed["canonical"] == "pgvector from:@ada -#ai" and parsed["has_text"]
-    assert [(c["kind"], c["start"], c["end"]) for c in parsed["chips"]] == [("text", 0, 8), ("qualifier", 9, 18), ("tag", 20, 24)]
-    broken = client.post("/api/search/parse", json={"q": "a #nope"}).json()
-    assert not broken["ok"] and broken["error"]["position"] == 2
+    parsed = client.post("/api/search/parse", json={"q": "pgvector from:@ada  -category:ai"}).json()
+    assert parsed["ok"] and parsed["canonical"] == "pgvector from:@ada -category:ai" and parsed["has_text"]
+    assert [(c["kind"], c["start"], c["end"]) for c in parsed["chips"]] == [("text", 0, 8), ("qualifier", 9, 18), ("qualifier", 20, 32)]
+    broken = client.post("/api/search/parse", json={"q": "a category:nope"}).json()
+    assert not broken["ok"] and broken["error"]["position"] == 11
 
     assert client.post("/api/saved-views", json={"name": "Bad", "query": "frm:x"}).status_code == 422
     view = client.post("/api/saved-views", json={"name": "Bob", "query": "from:bob   is:starred", "params": {"mode": "keyword"}}).json()

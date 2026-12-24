@@ -14,6 +14,8 @@ from decimal import Decimal
 from pathlib import Path
 
 import litellm
+from constella import enrich
+from constella.enrich import DescribeRun
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -42,6 +44,8 @@ NO_KEY = "no LLM key configured"
 # much is held against the cap while it runs (Ask's largest call is about
 # $0.05); estimate from token counts if calls get much larger or smaller.
 COMPLETION_RESERVE_USD = 0.05
+# Where `describe` reaches a provider's OpenAI-compatible chat endpoint.
+CHAT_BASE_URLS = {"openai": "https://api.openai.com/v1", "gemini": "https://generativelanguage.googleapis.com/v1beta/openai"}
 LEDGER_VIA = "llm"  # meta.via on every row this module writes; the monthly cap sums these
 
 litellm.suppress_debug_info = True
@@ -75,7 +79,8 @@ def _api_key(model: str, speech: bool = False) -> str | None:
     provider's key in the process environment itself. Raises NoKeyError when
     there is none, so the provider is never called without one."""
     provider = provider_of(model)
-    key = keys.get_key("openai") if provider == "openai" else (transcription_key() if speech else None)
+    # A speech model of another provider has a key of its own, whichever provider that is.
+    key = transcription_key() if speech and provider != "openai" else keys.get_key(provider) if provider in keys.KEY_ENV else None
     if key:
         return key
     if provider != "openai" and litellm.validate_environment(model=model).get("keys_in_environment"):
@@ -134,7 +139,7 @@ def check_cap(session: Session, user_id: int, estimate_usd: float = 0.0) -> None
         raise BudgetError(f"The monthly LLM cap is reached (${spent:.2f} of ${cap:.2f}; setting llm_monthly_cap_usd)")
 
 
-def _reserve(session: Session, user_id: int, model: str, operation: str, usd: float) -> SpendLedger:
+def _reserve(session: Session, user_id: int, model: str, operation: str, usd: float, **meta) -> SpendLedger:
     """Check the cap and hold `usd` against it as one step: under the user's
     spend lock a provisional ledger row is written and committed, so calls
     running at the same time see each other's reservations and cannot pass
@@ -142,7 +147,7 @@ def _reserve(session: Session, user_id: int, model: str, operation: str, usd: fl
     lock_spend(session, user_id)
     check_cap(session, user_id, usd)
     row = SpendLedger(user_id=user_id, provider=provider_of(model), operation=operation, units=0,
-                      amount_usd=Decimal(f"{usd:.6f}"), meta={"model": model, "via": LEDGER_VIA, "provisional": True})
+                      amount_usd=Decimal(f"{usd:.6f}"), meta={"model": model, "via": LEDGER_VIA, "provisional": True, **meta})
     session.add(row)
     session.commit()  # ends the transaction, which releases the lock
     return row
@@ -183,6 +188,36 @@ def complete(session: Session, user_id: int, operation: str, model: str, message
     _settle(session, row, usage.total_tokens, cost, unit="tokens",
             input_tokens=usage.prompt_tokens, output_tokens=usage.completion_tokens, **({} if priced else {"unpriced": True}))
     return response
+
+
+def describe(session: Session, user_id: int, items: list, *, max_usd: float, dry_run: bool, batch_size: int, cache, run_id: int | None = None) -> DescribeRun:
+    """One factual line per item from the small model (constella's `describe`).
+    A dry run sends nothing and says the most it could cost. A real one holds
+    that amount against the monthly cap while it runs, then records what was
+    spent; lines that were paid for are in `cache` whatever happens next."""
+    model = load_settings(session, user_id)["llm_small_model"]
+    provider, name = provider_of(model), model.split("/", 1)[-1]
+    if provider not in CHAT_BASE_URLS:
+        raise LLMError(f"{model}: describing items works with {' or '.join(CHAT_BASE_URLS)} models (setting llm_small_model)")
+    price = litellm.model_cost.get(model) or litellm.model_cost.get(name) or {}
+    if not price.get("input_cost_per_token"):  # a paid call recorded at $0 would never reach the cap
+        raise LLMError(f"{model}: no price is known for this model, so its cost cannot be checked against the cap")
+    options = {"base_url": CHAT_BASE_URLS[provider], "model": name, "batch_size": batch_size, "cache": cache,
+               "prices": (price["input_cost_per_token"] * 1e6, price["output_cost_per_token"] * 1e6),
+               "output_limit_field": "max_completion_tokens" if provider == "openai" else "max_tokens"}
+    if dry_run:
+        return enrich.describe(items, dry_run=True, max_usd=max_usd, **options)
+    api_key = _api_key(model)
+    owner = {"run_id": run_id} if run_id else {}
+    row = _reserve(session, user_id, model, "describe", max_usd, **owner)
+    try:
+        result = enrich.describe(items, dry_run=False, max_usd=max_usd, api_key=api_key, **options)
+    except Exception as exc:
+        _release(session, row)
+        raise LLMError(f"{model}: {type(exc).__name__}: {str(exc)[:300]}") from None
+    _settle(session, row, result.input_tokens + result.output_tokens, result.usd, unit="tokens", input_tokens=result.input_tokens,
+            output_tokens=result.output_tokens, cached=result.cached, uncached_usd=round(result.usd, 6))
+    return result
 
 
 def stt_call(model: str, path: Path, prompt: str | None = None) -> dict:

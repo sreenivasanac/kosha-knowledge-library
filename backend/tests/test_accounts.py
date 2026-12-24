@@ -1,5 +1,6 @@
 """Accounts, setup, sign-up modes, admin, onboarding, instance keys, per-user
 isolation, caps and demo mode. No paid API is called: every one is a fake."""
+import json
 import threading
 from decimal import Decimal
 
@@ -9,7 +10,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from typer.testing import CliRunner
 
-from kosha import auth, demo, keys
+from kosha import auth, demo, keys, runs
+from kosha import taxonomy_service as taxonomy
 from kosha.app import app
 from kosha.cli import app as cli
 from kosha.config import CSRF_HEADER, CSRF_HEADER_VALUE, get_settings
@@ -17,14 +19,15 @@ from kosha.models import (
     ApiToken,
     DemoQueryVector,
     InstanceSetting,
+    IntentQuestion,
     Item,
+    ItemCategory,
     ItemEmbedding,
     ItemMedia,
-    ItemTag,
+    OrganizationRun,
     ResultSet,
     Setting,
     SpendLedger,
-    Tag,
     User,
 )
 from kosha.pipeline import run_query
@@ -33,6 +36,7 @@ from kosha.search import embeddings
 from kosha.search.embeddings import DOC_MODEL, QUERY_MODEL, EmbeddingError
 from kosha.sync.x_api import sync_bookmarks
 from tests.conftest import API_TOKEN
+from tests.helpers import category, decide, facet, tree
 from tests.xfix import bookmarks_page, envelope
 
 CSRF = {CSRF_HEADER: CSRF_HEADER_VALUE}
@@ -267,11 +271,15 @@ def test_onboarding_is_per_user(user, user_b):
 # --- Isolation ----------------------------------------------------------------
 @pytest.fixture
 def library_a(client, session, user):
-    """User A (the admin): six bookmarks with media, a tag on one, a list, a view, a named set, embeddings."""
+    """User A (the admin): six bookmarks with media, a category on one, a list, a view, a named set, embeddings."""
     client.post("/api/captures", json=envelope("bookmarks_page", bookmarks_page()))
     items = client.get("/api/items").json()["items"]
-    tag = client.post("/api/tags", json={"name": "Secret"}).json()
-    client.put(f"/api/items/{items[0]['id']}/tags/{tag['id']}")
+    secret, kind = category(client, "Secret"), facet(client, "Kind", ["Hidden"])
+    ruled = decide(client, items[0]["id"], "Secret")
+    asked = IntentQuestion(user_id=user.id, question="Private question?")
+    session.add(asked)
+    session.commit()
+    trial = runs.start(session, user.id, "private trial", "manual").id
     client.patch(f"/api/items/{items[0]['id']}", json={"note": "private note"})
     shelf = client.post("/api/lists", json={"name": "Shelf"}).json()
     client.post(f"/api/lists/{shelf['id']}/items", json={"item_ids": [items[0]["id"]]})
@@ -281,7 +289,7 @@ def library_a(client, session, user):
     media = session.scalar(select(ItemMedia).join(Item, Item.id == ItemMedia.item_id).where(Item.user_id == user.id))
     session.add_all(ItemEmbedding(item_id=i["id"], model=DOC_MODEL, content_hash="h", vector=vec(0)) for i in items)
     session.commit()
-    return {"items": items, "ids": [i["id"] for i in items], "tag": tag, "list": shelf, "view": view, "batch": batch, "media": media.id}
+    return {"items": items, "ids": [i["id"] for i in items], "category": secret, "facet": kind, "ruling": ruled, "question": asked.id, "trial": trial, "list": shelf, "view": view, "batch": batch, "media": media.id}
 
 
 def test_user_b_cannot_reach_user_a(client, client_b, user, user_b, session, library_a, monkeypatch):
@@ -291,34 +299,48 @@ def test_user_b_cannot_reach_user_a(client, client_b, user, user_b, session, lib
     assert client_b.get("/api/items").json()["total"] == 0
     assert client_b.get("/api/items", params={"is_saved": "false"}).json()["total"] == 0
     assert client_b.get(f"/api/items/{first}").status_code == 404
-    for q in ("take", "treasuries", f"id:{first}", "#Secret", "in:@mine", "list:Shelf", f"thread:{first}", f"quotes:{first}"):
+    for q in ("take", "treasuries", f"id:{first}", "category:Secret", "facet:kind/hidden", "in:@mine", "list:Shelf", f"thread:{first}", f"quotes:{first}"):
         found = client_b.get("/api/items", params={"q": q, "mode": "keyword"})
         assert found.status_code in (200, 422) and found.json().get("total", 0) == 0, q
     assert client_b.get("/api/items", params={"q": f"similar:{first}"}).status_code == 422  # not "has an embedding": unknown to B
-    assert client_b.get("/api/tags").json() == [] and client_b.get("/api/lists").json() == [] and client_b.get("/api/saved-views").json() == []
+    assert tree(client_b) == {} and client_b.get("/api/taxonomy").json()["facets"] == [] and client_b.get("/api/lists").json() == [] and client_b.get("/api/saved-views").json() == []
     assert client_b.get("/api/facets").json() == {"sources": [], "years": []} and client_b.get("/api/stats").json()["items"] == 0
     client.get("/api/items", params={"q": "aonly", "mode": "keyword"})
     assert client_b.get("/api/collections").json() == [] and "aonly" not in client_b.get("/api/search/recent").json()
-    assert client_b.get("/api/search/suggest", params={"q": "#Sec"}).json()["suggestions"] == []
+    assert client_b.get("/api/search/suggest", params={"q": "category:Sec"}).json()["suggestions"] == []
     assert client_b.get("/api/removals/pending").json() == []
     assert client_b.get(f"/media/{a['media']}").status_code == 404
     assert client_b.get(f"/api/lists/{a['list']['id']}").status_code == 404
-    # Change, tag, undo, delete.
+    # Change, file, undo, delete.
     assert client_b.patch(f"/api/items/{first}", json={"starred": True}).status_code == 404
     assert client_b.delete(f"/api/items/{first}").status_code == 404
     assert client_b.post("/api/removals/result", json={"item_id": first, "status": "removed"}).status_code == 404
     assert client_b.post("/api/items/bulk", json={"ids": a["ids"], "archived": True}).json()["updated"] == 0
-    own_tag = client_b.post("/api/tags", json={"name": "Mine"}).json()
-    assert client_b.put(f"/api/items/{first}/tags/{own_tag['id']}").status_code == 404  # A's item, B's tag
-    assert client_b.post("/api/items/bulk", json={"ids": a["ids"], "add_tag_ids": [a["tag"]["id"]]}).status_code == 404  # A's tag
-    for call in (client_b.patch(f"/api/tags/{a['tag']['id']}", json={"name": "x"}), client_b.delete(f"/api/tags/{a['tag']['id']}"),
-                 client_b.post(f"/api/tags/{own_tag['id']}/merge", json={"into_id": a["tag"]["id"]}),
-                 client_b.post(f"/api/tags/{own_tag['id']}/move", json={"parent_id": a["tag"]["id"]}),
-                 client_b.post("/api/tags", json={"name": "child", "parent_id": a["tag"]["id"]}),
+    mine, theirs, kind = category(client_b, "Mine")["id"], a["category"]["id"], a["facet"]
+    decide(client_b, first, "Mine", status=404)  # A's item, B's category
+    assert client_b.post("/api/items/filing", json={"ids": a["ids"], "categories": [{"id": mine}]}).json()["updated"] == 0
+    base, trial = "/api/taxonomy", {"run_id": a["trial"]}
+    for call in (client_b.post("/api/items/filing", json={"ids": a["ids"], "categories": [{"id": theirs}]}),
+                 client_b.patch(f"{base}/categories/{theirs}", json={"name": "x"}), client_b.delete(f"{base}/categories/{theirs}"),
+                 client_b.post(f"{base}/categories/{mine}/merge", json={"into_id": theirs}),
+                 client_b.post(f"{base}/categories/{mine}/move", json={"parent_id": theirs}),
+                 client_b.post(f"{base}/categories", json={"name": "child", "description": "x", "parent_id": theirs}),
+                 client_b.post(f"{base}/categories", params=trial, json={"name": "x", "description": "x"}), client_b.get(base, params=trial),
+                 client_b.patch(f"{base}/facets/{kind['id']}", json={"name": "x"}), client_b.delete(f"{base}/facets/{kind['id']}"),
+                 client_b.post(f"{base}/facets/{kind['id']}/values", json={"name": "x", "description": "x"}),
+                 client_b.delete(f"{base}/facets/{kind['id']}/values/{kind['values'][0]['id']}"),
+                 client_b.delete(f"/api/items/{first}/decisions/{a['ruling']['id']}"), client_b.post(f"/api/undo/{a['ruling']['undo_batch_id']}"),
+                 client_b.get("/api/items", params=trial), client_b.get("/api/items", params={"diff_against": a["trial"]}),
+                 *(client_b.get(f"/api/runs/{a['trial']}{rest}") for rest in ("", "/trace")), client_b.post(f"/api/runs/{a['trial']}/promote", json={}),
+                 client_b.post(f"/api/runs/{a['trial']}/review", json={"category_id": theirs, "verdict": "approved"}),
+                 client_b.post(f"/api/intent/questions/{a['question']}/answer", json={"answer_text": "x"}),
+                 *(client_b.post(f"/api/intent/questions/{a['question']}/{verb}") for verb in ("skip", "reopen")),
                  client_b.post(f"/api/lists/{a['list']['id']}/items", json={"item_ids": [first]}),
                  client_b.delete(f"/api/lists/{a['list']['id']}"), client_b.patch(f"/api/saved-views/{a['view']['id']}", json={"name": "x"}),
                  client_b.post(f"/api/undo/{a['batch']}")):
         assert call.status_code == 404
+    assert client_b.get("/api/intent/questions", params={"status": "all"}).json()["questions"] == []
+    assert [r["name"] for r in client_b.get("/api/runs").json()] == ["main-initial"]
     own_list = client_b.post("/api/lists", json={"name": "B list"}).json()
     assert client_b.post(f"/api/lists/{own_list['id']}/items", json={"item_ids": a["ids"]}).json()["count"] == 0  # A's items are not added
     # Pipelines, sets, the Jev check and media text run over B's own (empty) library only.
@@ -341,7 +363,7 @@ def test_user_b_cannot_reach_user_a(client, client_b, user, user_b, session, lib
     assert b_web.delete(f"/api/tokens/{a_token}").status_code == 404
     # Nothing of A changed, and each bearer token is its own user.
     after = {i["id"]: i for i in client.get("/api/items").json()["items"]}
-    assert after[first]["note"] == "private note" and [t["name"] for t in after[first]["tags"]] == ["Secret"]
+    assert after[first]["note"] == "private note" and [c["path"] for c in after[first]["categories"]] == [["Secret"]]
     assert client.get("/api/health").status_code == 200 and client_b.get("/api/auth/me").json()["email"] == "b@example.test"
     assert client.get("/api/auth/me").json()["email"] == "admin@example.test"
 
@@ -359,7 +381,10 @@ def test_mcp_tools_work_on_the_token_owners_library(user, user_b, session, libra
     assert auth.bearer_user(session, "Bearer wrong") is None
     assert call(B_TOKEN, mcp_server.query, pipeline="all | count").startswith("n=0 ")
     assert call(B_TOKEN, mcp_server.edit_item, id=library_a["ids"][0], starred=True).startswith("ERROR: No item")
-    assert "No tags" in call(B_TOKEN, mcp_server.tags)
+    assert "Secret" in call(API_TOKEN, mcp_server.taxonomy_tool) and "Private question?" in call(API_TOKEN, mcp_server.intent_tool)
+    assert "Secret" not in call(B_TOKEN, mcp_server.taxonomy_tool) and "Private question?" not in call(B_TOKEN, mcp_server.intent_tool)
+    assert call(B_TOKEN, mcp_server.runs, action="diff", run=library_a["trial"]).startswith("ERROR")
+    assert call(B_TOKEN, mcp_server.taxonomy_tool, run=library_a["trial"]).startswith("ERROR")
     assert call(B_TOKEN, mcp_server.runs, action="undo", batch=library_a["batch"]).startswith("ERROR")
     assert "items: saved=0" in call(B_TOKEN, mcp_server.jobs)
     assert call(API_TOKEN, mcp_server.query, pipeline="all | count").startswith("n=6 ")
@@ -425,7 +450,7 @@ REFUSED = [("PATCH", "/api/auth/me"), ("POST", "/api/setup"), ("POST", "/api/aut
 
 
 def test_demo_refuses_by_allow_list(user, session, demo_mode):
-    session.add(User(email="demo@example.test", password_hash=auth.hash_password("demo-password"), role="user"))
+    auth.new_user(session, "demo@example.test", "demo-password", None)
     session.commit()
     config = TestClient(app).get("/api/public-config").json()
     assert config["demo"]["email"] == "demo@example.test" and config["demo"]["password"] == "demo-password" and config["demo"]["notice"]
@@ -440,18 +465,19 @@ def test_demo_refuses_by_allow_list(user, session, demo_mode):
     assert TestClient(app, headers={"Authorization": f"Bearer {API_TOKEN}"}).get("/api/items").json()["detail"]["code"] == "demo"
     assert visitor.get("/api/items", params={"q": "robots", "rerank": "voyage"}).status_code == 403
     # Paid pipeline stages, wherever they stand in the pipeline.
-    for pipeline in ('all | jev "Is this about robots?"', "all | head 5 | score_labels", 'all | rerank voyage "robots"'):
+    for pipeline in ('all | jev "Is this about robots?"', "all | head 5 | score_labels", 'all | rerank voyage "robots"', "all | enrich fetch",
+                     "all | enrich describe", "all | groups 3 as g viz"):
         assert visitor.post("/api/query", json={"q": pipeline}).json() == {"detail": {"message": "Not available in the demo", "code": "demo"}}
     # Everything else works.
     assert visitor.get("/api/tokens").status_code == 200 and visitor.get("/api/items").status_code == 200
-    tag = visitor.post("/api/tags", json={"name": "Robots"})
-    assert tag.status_code == 201 and visitor.post("/api/lists", json={"name": "L"}).status_code == 201
+    robots = category(visitor, "Robots")
+    assert visitor.post("/api/lists", json={"name": "L"}).status_code == 201
     assert visitor.post("/api/saved-views", json={"name": "V", "query": "is:starred"}).status_code == 201
     assert visitor.put("/api/keybindings", json={"star": "x"}).status_code == 200
     assert visitor.post("/api/query", json={"q": "all | count"}).status_code == 200
     assert visitor.patch("/api/onboarding", json={"step": "look", "state": "done"}).status_code == 200
     assert visitor.post("/api/search/parse", json={"q": "is:starred"}).status_code == 200
-    assert visitor.delete(f"/api/tags/{tag.json()['id']}").status_code == 204
+    assert visitor.delete(f"/api/taxonomy/categories/{robots['id']}").status_code == 200
 
 
 def test_demo_limits_writes_per_address(user, demo_mode, monkeypatch):
@@ -463,6 +489,26 @@ def test_demo_limits_writes_per_address(user, demo_mode, monkeypatch):
     assert visitor.get("/api/public-config").status_code == 200  # reads are not limited
 
 
+def test_demo_export_gives_each_post_one_main_category(client, user, session, tmp_path):
+    client.post("/api/captures", json=envelope("bookmarks_page", bookmarks_page()))
+    run = taxonomy.get_run(session, user.id)
+    run.max_categories = 3
+    session.commit()
+    item_id = next(i["id"] for i in client.get("/api/items").json()["items"] if i["source_id"] == "1002")
+    for name, role in (("Main", "primary"), ("Side", "secondary"), ("Extra", "other")):
+        category(client, name)
+        decide(client, item_id, name, role=role)
+
+    def roles(*names):
+        demo.export_bundle(session, "admin@example.test", list(names), 10, tmp_path)
+        run = json.loads((tmp_path / "bundle.json").read_text())["organization"]["runs"][0]
+        name_of = {c["stable_id"]: c["name"] for c in run["categories"]}
+        return {name_of[f["category"]]: f["role"] for f in run["filed"]}
+
+    assert roles("Main", "Side", "Extra") == {"Main": "primary", "Side": "secondary", "Extra": "other"}
+    assert roles("Side", "Extra") == {"Side": "primary", "Extra": "other"}  # the main one stayed behind
+
+
 def test_demo_bundle_export_load_reset(client, user, session, tmp_path, monkeypatch):
     """Export from a real library, load into the (emptied) database as the demo, search it, change it, reset it."""
     env = get_settings()
@@ -471,13 +517,11 @@ def test_demo_bundle_export_load_reset(client, user, session, tmp_path, monkeypa
     client.post("/api/captures", json=envelope("bookmarks_page", bookmarks_page()))
     items = {i["source_id"]: i for i in client.get("/api/items").json()["items"]}
     quote, long_post, article = items["1001"], items["1002"], items["1003"]
-    public = client.post("/api/tags", json={"name": "Public"}).json()
-    child = client.post("/api/tags", json={"name": "Papers", "parent_id": public["id"]}).json()
-    private = client.post("/api/tags", json={"name": "Private"}).json()
-    client.put(f"/api/items/{quote['id']}/tags/{public['id']}")
-    client.put(f"/api/items/{long_post['id']}/tags/{child['id']}")
-    client.put(f"/api/items/{long_post['id']}/tags/{private['id']}")
-    client.put(f"/api/items/{article['id']}/tags/{private['id']}")
+    public = category(client, "Public")
+    category(client, "Papers", public["id"])
+    category(client, "Private", description="My secret plans")
+    for item, path in ((quote, "Public"), (long_post, "Public/Papers"), (long_post, "Private"), (article, "Private")):
+        decide(client, item["id"], path)
     client.patch(f"/api/items/{quote['id']}", json={"note": "my private note", "starred": True, "read": True})
     session.add(ItemEmbedding(item_id=quote["id"], model=DOC_MODEL, content_hash="h", vector=vec(1)))
     media = session.scalar(select(ItemMedia).where(ItemMedia.item_id == quote["quoted"]["id"]))
@@ -491,23 +535,23 @@ def test_demo_bundle_export_load_reset(client, user, session, tmp_path, monkeypa
     monkeypatch.setattr(embeddings, "embed_texts", lambda texts, model, kind, client=None: ([vec(1), vec(2)], 7))
 
     out = tmp_path / "bundle"
-    result = CliRunner().invoke(cli, ["demo-export", "--from-user", "admin@example.test", "--tags", "Public", "--limit", "10",
+    result = CliRunner().invoke(cli, ["demo-export", "--from-user", "admin@example.test", "--categories", "Public", "--limit", "10",
                                       "--out", str(out), "--queries", str(queries)])
     assert result.exit_code == 0, result.output
     assert "items=2 (limit 10) context_items=1" in result.output and "Media files: 1 (4 bytes" in result.output and "query_vectors=2" in result.output
     assert "2  text" in result.output and "admin@example.test" not in result.output  # content types; no account name in the summary
     assert "1  Public\n" in result.output and "1  Public/Papers\n" in result.output and "2  @ada" in result.output
     text = (out / "bundle.json").read_text()
-    assert "my private note" not in text and "Private" not in text and "On Treasuries" not in text and '"raw"' not in text
+    assert "my private note" not in text and "Private" not in text and "secret plans" not in text and "On Treasuries" not in text and '"raw"' not in text
     assert (out / "media" / media.local_preview_path).read_bytes() == b"jpeg" and (out / "SUMMARY.txt").exists()
-    assert CliRunner().invoke(cli, ["demo-export", "--from-user", "admin@example.test", "--tags", "Nope", "--out", str(out)]).exit_code == 1
-    # An excluded tag bars the item whatever else it carries; a source filter; items taken from the tags in turn.
-    narrow = lambda *more: CliRunner().invoke(cli, ["demo-export", "--from-user", "admin@example.test", "--tags", "Public,Public/Papers",  # noqa: E731
+    assert CliRunner().invoke(cli, ["demo-export", "--from-user", "admin@example.test", "--categories", "Nope", "--out", str(out)]).exit_code == 1
+    # An excluded category bars the item wherever else it is filed; a source filter; items taken from the categories in turn.
+    narrow = lambda *more: CliRunner().invoke(cli, ["demo-export", "--from-user", "admin@example.test", "--categories", "Public,Public/Papers",  # noqa: E731
                                                     "--out", str(tmp_path / "narrow"), *more], catch_exceptions=False).output
-    assert "items=1 (limit 300, spread across the tags)" in narrow("--exclude-tags", "Private", "--spread", "--source", "x")
+    assert "items=1 (limit 300, spread across the categories)" in narrow("--exclude-categories", "Private", "--spread", "--source", "x")
     assert "1002" not in (tmp_path / "narrow" / "bundle.json").read_text()
     assert "items=2 (limit 300, spread" in narrow("--spread") and "items=0 " in narrow("--source", "linkedin")
-    assert 'No tag at "Nope"' in narrow("--exclude-tags", "Nope")
+    assert 'No category at "Nope"' in narrow("--exclude-categories", "Nope")
 
     # Loading and resetting are for a demo instance only, and loading needs an empty database.
     assert "KOSHA_DEMO" in CliRunner().invoke(cli, ["demo-reset", str(out)]).output
@@ -525,8 +569,11 @@ def test_demo_bundle_export_load_reset(client, user, session, tmp_path, monkeypa
     visitor = browser({"email": "demo@example.test", "password": "demo-password"})
     rows = {i["source_id"]: i for i in visitor.get("/api/items").json()["items"]}
     assert set(rows) == {"1001", "1002"} and rows["1001"]["note"] is None and rows["1001"]["starred"] is False and rows["1001"]["read"] is False
-    assert rows["1001"]["quoted"]["source_id"] == "900" and [t["name"] for t in rows["1002"]["tags"]] == ["Papers"]
-    assert [(t["name"], [c["name"] for c in t["children"]]) for t in visitor.get("/api/tags").json()] == [("Public", ["Papers"])]
+    assert rows["1001"]["quoted"]["source_id"] == "900" and [c["path"] for c in rows["1002"]["categories"]] == [["Public", "Papers"]]
+    shown = visitor.get("/api/taxonomy").json()
+    assert set(tree(visitor)) == {"Public", "Public/Papers"} and [f["slug"] for f in shown["facets"]] == ["format", "length"]
+    assert rows["1001"]["human_decisions"] == [] and {c["source"] for r in rows.values() for c in r["categories"]} == {"import"}  # not the visitor's hand
+    assert [r["status"] for r in visitor.get("/api/runs").json()] == ["trial", "active"] and shown["open_questions_count"] == 2
     preview = visitor.get(rows["1001"]["quoted"]["media"][0]["preview_url"])
     assert preview.status_code == 200 and preview.content == b"jpeg"
     assert visitor.get("/api/items", params={"q": "paper", "mode": "keyword"}).json()["total"] == 1  # the search columns were rebuilt
@@ -540,14 +587,37 @@ def test_demo_bundle_export_load_reset(client, user, session, tmp_path, monkeypa
     with pytest.raises(EmbeddingError):
         real_embed_texts(["anything"], QUERY_MODEL, "query")
     # A visitor's changes are gone after the nightly reset, and their session goes on.
-    made = visitor.post("/api/tags", json={"name": "Graffiti"}).json()  # ids go on after the loaded ones
-    assert made["id"] > max(public["id"], child["id"])
+    loaded_ids = [n["id"] for n in tree(visitor).values()]
+    assert category(visitor, "Graffiti")["id"] > max(loaded_ids)  # ids go on after the loaded ones
     visitor.patch(f"/api/items/{rows['1001']['id']}", json={"note": "was here", "archived": True})
     session.close()  # an open transaction would make the reset's TRUNCATE wait
     assert CliRunner().invoke(cli, ["demo-reset", str(out)]).exit_code == 0
     again = {i["source_id"]: i for i in visitor.get("/api/items").json()["items"]}
     assert set(again) == {"1001", "1002"} and again["1001"]["note"] is None
-    assert [t["name"] for t in visitor.get("/api/tags").json()] == ["Public"]
+    assert set(tree(visitor)) == {"Public", "Public/Papers"}
     assert session.scalar(select(func.count()).select_from(DemoQueryVector)) == 2
-    assert session.scalar(select(func.count()).select_from(ResultSet)) == 0 and session.scalar(select(func.count()).select_from(ItemTag)) == 2
-    assert session.scalar(select(func.count()).select_from(Tag)) == 2
+    assert session.scalar(select(func.count()).select_from(ResultSet)) == 0 and session.scalar(select(func.count()).select_from(ItemCategory).join(
+        OrganizationRun, OrganizationRun.id == ItemCategory.run_id).where(OrganizationRun.status == "promoted")) == 2
+
+    # A bundle from before categories is refused with the way out, and converting it keeps two filings at most.
+    old = json.loads(text)
+    del old["organization"]
+    tag = {"slug": "x", "path": "1", "description": None, "status": "approved", "origin": "human", "namespace": "topic", "color": None, "sort": 0}
+    held = {"namespace": "topic", "attached_by": "human", "confidence": None}
+    first, second = (next(i["id"] for i in old["items"] if i["source_id"] == s) for s in ("1001", "1002"))
+    old |= {"version": 1, "tags": [{**tag, "id": n, "parent_id": parent, "name": name} for n, parent, name in ((1, None, "AI"), (2, 1, "RAG"), (3, None, "Art"), (4, None, "Zoo"))],
+            "item_tags": [{**held, "item_id": first, "tag_id": 1, "role": "primary"}, {**held, "item_id": first, "tag_id": 2, "role": "secondary"},
+                          {**held, "item_id": first, "tag_id": 3, "role": "other"}, {**held, "item_id": first, "tag_id": 4, "role": "other"},
+                          {**held, "item_id": second, "tag_id": 3, "role": "other", "attached_by": "agent", "confidence": 0.8}]}
+    v1, v2 = tmp_path / "v1", tmp_path / "v2"
+    v1.mkdir()
+    (v1 / "bundle.json").write_text(json.dumps(old))
+    session.close()
+    refused = CliRunner().invoke(cli, ["demo-reset", str(v1)])
+    assert refused.exit_code == 1 and "demo-convert" in refused.output
+    assert len(visitor.get("/api/items").json()["items"]) == 2  # the demo is as it was
+    done = CliRunner().invoke(cli, ["demo-convert", str(v1), str(v2)])
+    assert done.exit_code == 0 and "items=3 categories=4 filed=2 " in done.output, done.output
+    assert CliRunner().invoke(cli, ["demo-reset", str(v2)]).exit_code == 0
+    rows = {i["source_id"]: {"/".join(c["path"]): (c["role"], c["source"]) for c in i["categories"]} for i in visitor.get("/api/items").json()["items"]}
+    assert rows == {"1001": {"AI/RAG": ("primary", "import"), "Art": ("secondary", "import")}, "1002": {"Art": ("primary", "classifier")}}

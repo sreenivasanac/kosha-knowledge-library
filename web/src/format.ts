@@ -25,7 +25,7 @@ export function duration(ms: number | null): string {
   const s = Math.round(ms / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
-export const usd = (n: number | null | undefined) => (n == null ? '—' : n < 0.01 && n > 0 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`);
+export const usd = (n: number | null | undefined) => (n == null ? '—' : n < 0.01 && n > 0 ? `$${n.toFixed(4)}` : `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 
 /** `github.com/owner/repo…` for a link shown inside post text. */
 export function displayUrl(url: string, max = 42): string {

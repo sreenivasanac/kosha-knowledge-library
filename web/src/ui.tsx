@@ -3,13 +3,14 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Kbd } from '@/components/ui/kbd';
 import { useQuery } from '@tanstack/react-query';
-import { useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { AlertDialog, AlertDialogContent, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Field, FieldContent, FieldDescription, FieldLabel } from '@/components/ui/field';
 import { Switch } from '@/components/ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
+import { setPageHandlers } from './actions';
 import { ApiError, keybindingsQuery, useIsDemo } from './api';
 import { PASSWORD_MIN_LENGTH } from './constants';
 import { formatKeys, resolveBindings, type Bindings } from './keymap';
@@ -23,6 +24,15 @@ export function useBindings(): Bindings {
   const { data } = useQuery(keybindingsQuery);
   // Stable until the remaps change: the key listener keeps its half-typed sequence across renders.
   return useMemo(() => resolveBindings(data ?? {}), [data]);
+}
+
+/** Gives actions their meaning on this page while the calling component is on it. One component at a time. */
+export function usePageHandlers(handlers: Record<string, () => void>) {
+  // Every render: the handlers close over what is on screen now.
+  useEffect(() => {
+    setPageHandlers(handlers);
+    return () => setPageHandlers({});
+  });
 }
 
 /** `Star (s)`: a tooltip that always names the action's current key. */
@@ -120,7 +130,7 @@ export function ErrorNote({ error, retry, what }: { error: unknown; retry?: () =
     <div role="alert" className="flex items-center gap-3 rounded-md border border-danger/40 px-3 py-2 text-sm text-danger">
       <span>{error instanceof Error ? error.message : String(error)}</span>
       {retry && (
-        <Button variant="outline" onClick={retry}>
+        <Button variant="outline" className="max-sm:h-11" onClick={retry}>
           Try again
         </Button>
       )}
@@ -212,10 +222,10 @@ export const copyText = (text: string, what: string) => navigator.clipboard.writ
 export function CopyRow({ value, what }: { value: string; what: string }) {
   return (
     <div className="flex items-center gap-2 rounded-md bg-sunken px-3 py-2 text-sm">
-      <code data-secret className="min-w-0 flex-1 break-all">
+      <code data-secret className="min-w-0 flex-1 [overflow-wrap:anywhere]">
         {value}
       </code>
-      <Button variant="outline" type="button" className="shrink-0" onClick={() => void copyText(value, what)}>
+      <Button variant="outline" type="button" className="shrink-0 max-sm:h-11" onClick={() => void copyText(value, what)}>
         Copy
       </Button>
     </div>

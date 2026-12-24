@@ -1,16 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeEntities, nextRole, serialSaver } from './edits';
-
-describe('nextRole', () => {
-  it('toggles back to other only when every target already has the role', () => {
-    expect(nextRole(['primary', 'primary'], 2, 'primary')).toBe('other');
-    expect(nextRole(['primary', 'secondary'], 2, 'primary')).toBe('primary');
-    expect(nextRole(['secondary', 'primary'], 2, 'primary')).toBe('primary');
-    // One of the two items does not carry the tag yet.
-    expect(nextRole(['primary'], 2, 'primary')).toBe('primary');
-    expect(nextRole([], 1, 'secondary')).toBe('secondary');
-  });
-});
+import { decodeEntities, serialSaver } from './edits';
 
 describe('serialSaver', () => {
   it('skips an unchanged value', async () => {

@@ -3,13 +3,14 @@
  * buttons and the bulk bar all call `runAction(id)`, so behaviour lives once.
  * Single-item actions apply to the selection when one exists (`targetIds`).
  */
-import { api, ApiError, fetchItems, flattenTags, invalidateLibrary, listOfQuery, queryClient, tagsQuery, type Item, type ItemPage, type TagNode } from './api';
+import { api, ApiError, fetchItems, invalidateLibrary, listOfQuery, queryClient, type Item, type ItemPage } from './api';
 import { currentSearch, goQuery, goTo, hasDrawer, isLibraryPath, pathname, setSearch, withDefaults } from './nav';
 import { toggleToken } from './query';
 import { activeId, closeOverlay, drawerId, getState, openOverlay, setState, targetIds, toast, toastError } from './store';
 import type { View } from './constants';
+import { flattenCategories, showPath, taxonomyQuery, UNCATEGORIZED } from './taxonomy';
 
-/** Handlers a page registers for itself (the Proposed tags screen: approve, reject). */
+/** Handlers a page registers for itself (Proposed: approve, reject; Organize: the options). */
 let pageHandlers: Record<string, () => void> = {};
 export const setPageHandlers = (handlers: Record<string, () => void>) => void (pageHandlers = handlers);
 
@@ -27,7 +28,7 @@ export function focusItem(id: number | null, scroll = true) {
  *  window is shown from its top, so its author line is never hidden. */
 function reveal(el: Element | null) {
   if (!el) return;
-  // A list that scrolls inside its own box (the proposed-tag tree) moves that box, not the window.
+  // A list that scrolls inside its own box (the tree on Proposed) moves that box, not the window.
   if (el.closest('[data-own-scroll]')) return el.scrollIntoView({ block: 'nearest' });
   const top = (document.querySelector('[data-sticky-header]')?.getBoundingClientRect().bottom ?? 0) + 8;
   const bottom = window.innerHeight - 16;
@@ -52,17 +53,25 @@ function patchCached(ids: number[], change: Partial<Item>) {
   for (const id of ids) queryClient.setQueryData<Item>(['item', id], (i) => i && { ...i, ...change });
 }
 
-/** One change to many items through the bulk endpoint, which records an undo batch. */
-export async function bulk(ids: number[], change: Record<string, unknown>, message: string) {
-  if (!ids.length) return;
+/** A change the server records as an undo batch: says it was done, with Undo, and refreshes. True when it went through. */
+export async function change(path: string, body: unknown, message: string): Promise<boolean> {
   try {
-    const result = await api<{ updated: number; undo_batch_id: number }>('/api/items/bulk', { method: 'POST', body: { ids, ...change } });
-    setState({ undoStack: [...getState().undoStack, result.undo_batch_id] });
-    toast(message, { undoBatch: result.undo_batch_id });
+    const result = await api<{ undo_batch_id: number | null }>(path, { method: 'POST', body });
+    // No batch when nothing changed.
+    if (result.undo_batch_id != null) setState({ undoStack: [...getState().undoStack, result.undo_batch_id] });
+    toast(message, { undoBatch: result.undo_batch_id ?? undefined });
+    return true;
   } catch (error) {
     toastError(error);
+    return false;
+  } finally {
+    invalidateLibrary();
   }
-  invalidateLibrary();
+}
+
+/** One change to many items through the bulk endpoint. */
+export async function bulk(ids: number[], patch: Record<string, unknown>, message: string) {
+  if (ids.length) await change('/api/items/bulk', { ids, ...patch }, message);
 }
 
 export async function undo(batch?: number) {
@@ -106,37 +115,15 @@ export function setArchived(ids: number[], archived: boolean) {
   void bulk(ids, { archived }, archived ? `Moved ${plural(ids.length)} to Archive` : `Restored ${plural(ids.length)}`);
 }
 
-/** Finds a tag by full path, creating the missing levels (`ai/agents/memory`). */
-export async function ensureTagPath(path: string): Promise<number> {
-  const names = path.split('/').map((s) => s.trim()).filter(Boolean);
-  if (!names.length) throw new Error('A tag needs a name');
-  let level: TagNode[] = await queryClient.fetchQuery(tagsQuery);
-  let parentId: number | null = null;
-  for (const name of names) {
-    const found: TagNode | undefined = level.find((n) => n.name.toLowerCase() === name.toLowerCase());
-    if (found) {
-      parentId = found.id;
-      level = found.children;
-    } else {
-      parentId = (await api<{ id: number }>('/api/tags', { method: 'POST', body: { name, parent_id: parentId } })).id;
-      level = [];
-    }
-  }
-  void queryClient.invalidateQueries({ queryKey: ['tags'] });
-  return parentId!;
-}
-
-export async function tagByPath(path: string, remove = false) {
+/** Files the targets under the category with this path (`ai/agents`). New categories need a definition, so they are made on their own page. */
+export async function fileUnder(path: string) {
   const ids = targetIds();
   if (!ids.length) return toast('Focus or select an item first');
+  const wanted = path.split('/').map((s) => s.trim().toLowerCase()).filter(Boolean).join('/');
   try {
-    if (remove) {
-      const tag = flattenTags(await queryClient.fetchQuery(tagsQuery)).find((t) => t.path.toLowerCase() === path.toLowerCase());
-      if (!tag) return toast(`No tag named ${path}`, { error: true });
-      await bulk(ids, { remove_tag_ids: [tag.id] }, `Removed #${tag.path} from ${plural(ids.length)}`);
-    } else {
-      await bulk(ids, { add_tag_ids: [await ensureTagPath(path)] }, `Tagged ${plural(ids.length)} #${path}`);
-    }
+    const found = flattenCategories((await queryClient.fetchQuery(taxonomyQuery())).categories).find((c) => c.path.join('/').toLowerCase() === wanted);
+    if (!found) return toast(`No category named ${path}`, { error: true });
+    await change('/api/items/filing', { ids, categories: [{ id: found.id, role: 'primary' }], facets: [], replace: false }, `Filed ${plural(ids.length)} under ${showPath(found.path)}`);
   } catch (error) {
     toastError(error);
   }
@@ -152,7 +139,7 @@ async function copy(text: string, what: string) {
 }
 
 /** An item on the page, or one the drawer loaded (a quoted post, a thread parent). */
-// Off the drawer pages the focused id is not an item's (a tag's on the tag pages), so the item cache is not asked there.
+// Off the drawer pages the focused id is not an item's (a category's on Proposed), so the item cache is not asked there.
 const itemById = (id: number): Item | undefined => getState().pageItems.get(id) ?? (hasDrawer() ? queryClient.getQueryData<Item>(['item', id]) : undefined);
 const targetItems = (): Item[] => targetIds().map(itemById).filter((i): i is Item => !!i);
 
@@ -230,6 +217,9 @@ const needTargets = (fn: (ids: number[]) => void) => () => {
   if (ids.length) fn(ids);
 };
 
+/** Presses the n-th suggestion on the focused uncategorized card. */
+const quickFile = (n: number) => document.querySelector<HTMLElement>(`[data-focus-id="${getState().focusId}"] [data-suggestion="${n}"]`)?.click();
+
 const handlers: Record<string, () => void> = {
   'move.next': () => move(1),
   'move.prev': () => move(-1),
@@ -242,18 +232,21 @@ const handlers: Record<string, () => void> = {
   escape,
 
   'go.all': () => goQuery(''),
-  'go.untagged': () => goQuery('is:untagged'),
+  'go.untagged': () => goQuery(UNCATEGORIZED),
   'go.unread': () => goQuery('is:unread'),
   'go.starred': () => goQuery('is:starred'),
   'go.proposed': () => goTo('/proposed'),
+  'go.organize': () => goTo('/organize'),
   'go.archive': () => goTo('/archive'),
   'go.ask': () => goTo('/ask'),
   'go.console': () => goTo('/console'),
-  'go.tag': () => openOverlay({ kind: 'palette', scope: 'tags' }),
+  'go.tag': () => openOverlay({ kind: 'palette', scope: 'categories' }),
   'go.list': () => openOverlay({ kind: 'palette', scope: 'lists' }),
 
-  'item.tag': needTargets((ids) => openOverlay({ kind: 'picker', mode: 'add', ids })),
-  'item.untag': needTargets((ids) => openOverlay({ kind: 'picker', mode: 'remove', ids })),
+  'item.tag': needTargets((ids) => openOverlay({ kind: 'file', ids })),
+  'item.file1': () => quickFile(1),
+  'item.file2': () => quickFile(2),
+  'item.file3': () => quickFile(3),
   'item.star': needTargets(() => toggleFlag('starred', 'Starred', 'Unstarred')),
   'item.read': needTargets(() => toggleFlag('read', 'Marked read:', 'Marked unread:')),
   'item.note': withFocused((i) => {

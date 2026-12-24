@@ -280,17 +280,17 @@ def _demo(work):
 
 @app.command("demo-export")
 def demo_export(from_user: str = typer.Option(..., "--from-user", help="Email of the account whose library the demo is built from"),
-                tags: str = typer.Option(..., help='Comma list of tag paths; only items and tags at or beneath them leave, e.g. "AI/RAG,Robotics"'),
+                categories: str = typer.Option(..., help='Comma list of category paths; only items and categories in or beneath them leave, e.g. "AI/RAG,Robotics"'),
                 limit: int = typer.Option(300, help="At most this many saved items, newest first"),
                 source: list[str] = typer.Option(None, "--source", help="Only items of this source (x, linkedin, ...); repeat for several"),
-                exclude_tags: str = typer.Option("", "--exclude-tags", help="Comma list of tag paths; an item carrying a tag at or "
-                                                                             "beneath one of them, in any role, is left out"),
-                spread: bool = typer.Option(False, "--spread", help="Take the items from the --tags in turn (newest first within "
+                exclude_categories: str = typer.Option("", "--exclude-categories", help="Comma list of category paths; an item filed in or "
+                                                                                         "beneath one of them, in any role, is left out"),
+                spread: bool = typer.Option(False, "--spread", help="Take the items from the --categories in turn (newest first within "
                                                                     "each) instead of the newest overall"),
                 out: Path = typer.Option(..., help="Folder to write the bundle to"),
                 queries: Path = typer.Option(None, help="Text file, one suggested demo search per line: their vectors are "
                                                         "embedded now (Voyage, a fraction of a cent) so the demo can rank them by meaning")):
-    """Write a demo seed bundle and print what is in it (items per tag, content
+    """Write a demo seed bundle and print what is in it (items per category, content
     type and author; media files and bytes). Read the summary before
     publishing: the bundle is public data."""
     from kosha.demo import export_bundle
@@ -298,13 +298,25 @@ def demo_export(from_user: str = typer.Option(..., "--from-user", help="Email of
 
     try:
         paths = lambda text: [t.strip() for t in text.split(",") if t.strip()]  # noqa: E731
-        summary = _demo(lambda session: export_bundle(session, from_user, paths(tags), limit, out, queries, sources=source or None,
-                                                      exclude_tag_paths=paths(exclude_tags), spread=spread))
+        summary = _demo(lambda session: export_bundle(session, from_user, paths(categories), limit, out, queries, sources=source or None,
+                                                      exclude_paths=paths(exclude_categories), spread=spread))
     except EmbeddingError as exc:
         typer.echo(f"Cannot embed the suggested searches: {exc}", err=True)
         raise typer.Exit(1) from None
     typer.echo(summary)
     typer.echo(f"\nWritten to {out}. Nothing is published until you copy it to the demo server.")
+
+
+@app.command("demo-convert")
+def demo_convert(source: Path, out: Path):
+    """Turn a bundle from before categories (version 1) into the current version, in a new folder. Free: no model is called."""
+    from kosha.demo import BundleError, convert_bundle
+
+    try:
+        typer.echo(convert_bundle(source, out))
+    except BundleError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from None
 
 
 @app.command("demo-load")

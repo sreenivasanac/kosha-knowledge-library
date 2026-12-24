@@ -9,7 +9,7 @@ dependencies = [
     "alembic>=1.20.1",
     "argon2-cffi>=25.1.0",
     "boto3>=1.44.9",
-    "constella",
+    "constella[viz]",
     "cryptography>=45",
     "fastapi>=0.165.0",
     "httpx>=0.28.1",
@@ -40,9 +40,10 @@ packages = ["kosha"]
 testpaths = ["tests"]
 
 [tool.uv.sources]
-constella = { git = "https://github.com/sreenivasanac/constella", rev = "library-v2" }
+constella = { git = "https://github.com/sreenivasanac/constella", rev = "26f5c1717f1b23f11e3e4d2abd7f0f9fc56f9714" }
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.177.3",
     "pytest>=9.2.0",
 ]

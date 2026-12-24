@@ -10,7 +10,7 @@
  * action are separated by ` | ` (`Enter | o`).
  */
 
-export type Area = 'Move' | 'Go to' | 'Act' | 'Select' | 'Search' | 'View' | 'Proposed tags';
+export type Area = 'Move' | 'Go to' | 'Act' | 'Select' | 'Search' | 'View' | 'Proposed';
 
 export interface ActionDef {
   id: string;
@@ -31,18 +31,21 @@ export const ACTIONS: ActionDef[] = [
   { id: 'escape', area: 'Move', label: 'Close drawer, clear selection, leave search', keys: 'Escape' },
 
   { id: 'go.all', area: 'Go to', label: 'All', keys: 'g a' },
-  { id: 'go.untagged', area: 'Go to', label: 'Untagged', keys: 'g u' },
+  { id: 'go.untagged', area: 'Go to', label: 'Uncategorized', keys: 'g u' },
   { id: 'go.unread', area: 'Go to', label: 'Unread', keys: 'g r' },
   { id: 'go.starred', area: 'Go to', label: 'Starred', keys: 'g s' },
-  { id: 'go.proposed', area: 'Go to', label: 'Proposed tags', keys: 'g p' },
+  { id: 'go.proposed', area: 'Go to', label: 'Proposed', keys: 'g p' },
+  { id: 'go.organize', area: 'Go to', label: 'Organize', keys: 'g o' },
   { id: 'go.archive', area: 'Go to', label: 'Archive', keys: 'g x' },
   { id: 'go.ask', area: 'Go to', label: 'Ask', keys: 'g k' },
   { id: 'go.console', area: 'Go to', label: 'Pipeline console', keys: 'g q' },
-  { id: 'go.tag', area: 'Go to', label: 'Jump to a tag', keys: 'g t' },
+  { id: 'go.tag', area: 'Go to', label: 'Jump to a category', keys: 'g t' },
   { id: 'go.list', area: 'Go to', label: 'Jump to a list', keys: 'g l' },
 
-  { id: 'item.tag', area: 'Act', label: 'Add a tag', keys: 't' },
-  { id: 'item.untag', area: 'Act', label: 'Remove a tag', keys: 'Shift+t' },
+  { id: 'item.tag', area: 'Act', label: 'Categories and facets', keys: 't' },
+  { id: 'item.file1', area: 'Act', label: 'File under the first suggestion', keys: '1' },
+  { id: 'item.file2', area: 'Act', label: 'File under the second suggestion', keys: '2' },
+  { id: 'item.file3', area: 'Act', label: 'File under the third suggestion', keys: '3' },
   { id: 'item.star', area: 'Act', label: 'Star', keys: 's' },
   { id: 'item.read', area: 'Act', label: 'Toggle read', keys: 'Shift+r' },
   { id: 'item.note', area: 'Act', label: 'Edit note', keys: 'n' },
@@ -71,11 +74,9 @@ export const ACTIONS: ActionDef[] = [
   { id: 'view.compact', area: 'View', label: 'Compact rows', keys: 'v c' },
   { id: 'help', area: 'View', label: 'Shortcut help', keys: '?' },
 
-  { id: 'proposed.approve', area: 'Proposed tags', label: 'Approve the proposed tag', keys: 'a' },
-  { id: 'proposed.reject', area: 'Proposed tags', label: 'Reject the proposed tag', keys: 'r' },
-  { id: 'proposed.approveTree', area: 'Proposed tags', label: 'Approve the tag and all under it', keys: 'Shift+a' },
-  { id: 'proposed.rejectTree', area: 'Proposed tags', label: 'Reject the tag and all under it', keys: 'Shift+x' },
-  { id: 'proposed.doubtful', area: 'Proposed tags', label: 'Show only doubtful items (conf below 0.9)', keys: 'u' },
+  { id: 'proposed.approveTree', area: 'Proposed', label: 'Approve the open category and all under it', keys: 'Shift+a' },
+  { id: 'proposed.rejectTree', area: 'Proposed', label: 'Reject the open category and all under it', keys: 'Shift+x' },
+  { id: 'proposed.doubtful', area: 'Proposed', label: 'Show only doubtful items (conf below 0.9)', keys: 'u' },
 ];
 
 export type Bindings = Record<string, string>;

@@ -80,7 +80,8 @@ def composed_texts(session: Session, user_id: int, ids: list[int], max_chars: in
     """What an LLM summary reads: title, body, quoted post, link titles, alt
     text and media extracts (the same composition Jev reads), cut at `max_chars`."""
     rows = session.execute(jev.TEXT_SQL, {"user_id": user_id, "ids": list(ids), "max": max_chars})
-    return {r.id: r.text.strip() for r in rows if r.text and r.text.strip()}
+    texts = {r.id: "\n".join(p for p in (r.title, r.body_block, r.media_gists, r.link_texts) if p).strip()[:max_chars] for r in rows}
+    return {item_id: text for item_id, text in texts.items() if text}
 
 
 def llm_summaries(session: Session, user_id: int, texts: dict[int, str], model: str | None = None) -> tuple[dict[int, str], float]:

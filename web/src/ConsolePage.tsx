@@ -13,7 +13,7 @@ import { api, ApiError, invalidateLibrary, useCapabilities } from './api';
 import { PIPELINE_HISTORY_MAX, STORAGE_KEYS } from './constants';
 import { usd } from './format';
 import { pushHistory, stepHistory } from './history';
-import { PageHeader } from './TagsPage';
+import { PageHeader } from './PageHeader';
 import { IS_MAC, Unavailable } from './ui';
 
 interface QueryReply {
@@ -35,7 +35,7 @@ interface Entry {
   settled?: boolean;
 }
 
-const EXAMPLES = ['help', 'all | count by source', 'where is:untagged | count by author top 10', 'where from:simonw | head 5 | show id date text:60'];
+const EXAMPLES = ['help', 'all | count by source', 'where state:uncategorized | count by author top 10', 'where from:simonw | head 5 | show id date text:60'];
 
 function loadHistory(): string[] {
   try {
