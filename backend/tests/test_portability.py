@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from kosha import add_item, importers
 from kosha.api import portability
-from kosha.models import Collection, Item, ItemCollection, ItemMedia, Tag
+from kosha.models import Category, Collection, Item, ItemCategory, ItemCollection, ItemMedia
 from tests.routes_fix import ensure_routes
 
 ensure_routes(portability.router)
@@ -53,14 +53,17 @@ def test_import_netscape(client, session, user, monkeypatch):
             items["https://x.com/someone/status/1234567890123456789"].source_id) == ("x", "1234567890123456789")
     linkedin = next(i for i in items.values() if i.source == "linkedin")
     assert linkedin.source_id == "urn:li:activity:7123456789012345678"
-    # Folders are collections, tags are approved tags of the owner with their paths.
+    # Folders are collections, tags are approved categories with their paths, two at most to an item.
     folders = dict(session.execute(select(Collection.name, Collection.kind)).all())
     assert folders == {"Reading": "browser_folder", "Reading/Papers": "browser_folder"}
     assert session.scalar(select(Collection.name).join(ItemCollection).where(ItemCollection.item_id == hnsw.id)) == "Reading"
-    tags = {t.name: t for t in session.scalars(select(Tag))}
-    assert set(tags) == {"databases", "AI", "RAG"} and tags["RAG"].parent_id == tags["AI"].id
-    assert {(t.status, t.origin) for t in tags.values()} == {("approved", "import")}
-    listed = client.get("/api/items", params={"q": "#AI/RAG"}).json()["items"]
+    made = {c.name: c for c in session.scalars(select(Category))}
+    assert set(made) == {"databases", "AI", "RAG"} and made["RAG"].parent_id == made["AI"].id
+    assert {(c.status, c.origin) for c in made.values()} == {("approved", "import")} and all(c.description for c in made.values())
+    held = {made_.name: row.role for row, made_ in session.execute(select(ItemCategory, Category).join(Category, Category.id == ItemCategory.category_id)
+                                                                   .where(ItemCategory.item_id == hnsw.id, ItemCategory.source == "import"))}
+    assert held == {"databases": "primary", "RAG": "secondary"}  # the first tag is the main one
+    listed = client.get("/api/items", params={"q": "category:AI/RAG"}).json()["items"]
     assert [i["url"] for i in listed] == ["https://example.org/pgvector-hnsw"]
     assert client.get("/api/items", params={"q": "hnsw"}).json()["items"][0]["id"] == hnsw.id  # search text was built
 
@@ -108,20 +111,20 @@ def test_export(client, session, user):
         "Tech/Databases", "databases, postgres", "true", "Read before the migration")
     assert postgres["created"].startswith("2024-03-01T10:00:00") and postgres["cover"] == "https://example.com/cover.png"
 
-    filtered = client.get("/api/export", params={"format": "json", "q": "#AI"})
+    filtered = client.get("/api/export", params={"format": "json", "q": "category:AI"})
     assert filtered.headers["content-disposition"].endswith('.json"')
     items = filtered.json()["items"]
     assert sorted(i["title"] for i in items) == ["Attention Is All You Need", "Tuning HNSW in pgvector"]
-    assert "raw" not in items[0] and "embedding" not in str(items[0].keys()) and items[0]["tags"][0]["path"]
+    assert "raw" not in items[0] and "embedding" not in str(items[0].keys()) and items[0]["categories"][0]["path"]
     assert client.get("/api/export", params={"q": "nosuchqualifier:1"}).status_code == 422
     assert client.get("/api/export", params={"format": "xml"}).status_code == 422
 
     page = client.get("/api/export", params={"format": "html"}).text
-    assert page.startswith("<!DOCTYPE NETSCAPE-Bookmark-file-1>") and 'TAGS="AI/RAG,databases"' in page and "Top level &amp; loose" in page
+    assert page.startswith("<!DOCTYPE NETSCAPE-Bookmark-file-1>") and 'TAGS="databases,AI/RAG"' in page and "Top level &amp; loose" in page
     # What Kosha exports, Kosha imports: the same rows, folders and tag paths.
     _, back = importers.parse(page.encode())
     assert len(back) == 7
     hnsw = next(r for r in back if r.url == "https://example.org/pgvector-hnsw")
-    assert (hnsw.folder, hnsw.tags, hnsw.created) == ("Reading", ["AI/RAG", "databases"], datetime.fromtimestamp(1700000100, UTC))
+    assert (hnsw.folder, hnsw.tags, hnsw.created) == ("Reading", ["databases", "AI/RAG"], datetime.fromtimestamp(1700000100, UTC))
     _, back = importers.parse(client.get("/api/export", params={"format": "csv"}).content)
     assert {r.url: r.folder for r in back}["https://arxiv.org/abs/1706.03762"] == "Reading/Papers"

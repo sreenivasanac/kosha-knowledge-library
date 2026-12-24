@@ -2,10 +2,11 @@
 
 Three file formats, told apart by their content (`detect`):
 - `netscape`: the bookmarks HTML that browsers, Raindrop and Pocket export.
-  Folders (`<H3>` + nested `<DL>`) become collections, `TAGS="a,b"` tags.
+  Folders (`<H3>` + nested `<DL>`) become collections, `TAGS="a,b"` categories.
 - `raindrop_csv`: columns `url, folder, title, note, tags, created`
   (and `excerpt`, `cover`, `favorite`).
 - `csv`: any CSV with at least a `url` column; the same optional columns.
+  A tag becomes a category, "A/B" one inside another.
 
 Every row becomes an item of source `web`, or `x` / `linkedin` when the URL
 is a post there (so it is the same item a capture of that post makes). Rows
@@ -21,16 +22,14 @@ from datetime import UTC, datetime
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from kosha.api.tags import attach_tag
-from kosha.config import DEFAULT_NAMESPACE
+from kosha import taxonomy_service as taxonomy
 from kosha.ingest import upsert_result
-from kosha.models import DeletedItem, Item, Tag
+from kosha.models import DeletedItem, Item
 from kosha.parsers.common import ParsedItem, ParseResult, domain_of
 from kosha.parsers.linkedin import source_id_for as linkedin_source_id
-from kosha.pipeline.writes import create_tag_path
 from kosha.search.index import reindex
 from kosha.summaries import summarize
 
@@ -40,7 +39,7 @@ FORMATS = ("netscape", "raindrop_csv", "csv")
 PREVIEW_ROWS = 10  # parsed rows shown by a dry run
 ERRORS_KEPT = 20
 COLLECTION_SOURCE, COLLECTION_KIND = "import", "browser_folder"
-TAG_ORIGIN = "import"
+ORIGIN = "import"
 LOOKUP_CHUNK = 1000  # source ids per IN (...) when looking for items already held
 X_HOSTS = ("x.com", "twitter.com", "mobile.twitter.com", "mobile.x.com")
 TRUE_WORDS = ("true", "1", "yes", "y")
@@ -198,7 +197,8 @@ def run_import(session: Session, user_id: int, rows: list[Row], dry_run: bool = 
     skipped, errors}`. A duplicate is a URL already in the library (by source
     id) or earlier in the file; it is left as it is. Skipped rows (no usable
     URL, or an item the user deleted for good) are explained in `errors`, the
-    first ERRORS_KEPT of them. With `dry_run` the same counts, nothing written. Commits."""
+    first ERRORS_KEPT of them. An item takes its first tags as categories, up to the
+    run's limit; the whole list stays in `items.raw`. With `dry_run` the same counts, nothing written. Commits."""
     out = {"created": 0, "duplicates": 0, "skipped": 0, "errors": []}
 
     def skip(n: int, reason: str) -> None:
@@ -253,18 +253,23 @@ def run_import(session: Session, user_id: int, rows: list[Row], dry_run: bool = 
         for start in range(0, len(ids), LOOKUP_CHUNK):
             held.update({(source, i.source_id): i for i in session.scalars(select(Item).where(
                 Item.user_id == user_id, Item.source == source, Item.source_id.in_(ids[start:start + LOOKUP_CHUNK])))})
-    known_tags = set(session.scalars(select(Tag.id).where(Tag.user_id == user_id, Tag.namespace == DEFAULT_NAMESPACE)))
-    tags: dict[str, Tag] = {}
+    run = taxonomy.get_run(session, user_id)
+    categories: dict[str, str] = {}  # path, without case -> stable id
+    plan = []
     for key, (_, row) in wanted.items():
         item = held[key]
         item.note, item.starred = row.note, row.favorite
         for path in row.tags:
-            if path.lower() not in tags:
-                tags[path.lower()] = create_tag_path(session, user_id, DEFAULT_NAMESPACE, path)
-            attach_tag(session, item.id, tags[path.lower()])
-    # `create_tag_path` makes tags as an agent's proposals; the ones this import made are the owner's own.
-    session.execute(update(Tag).where(Tag.user_id == user_id, Tag.namespace == DEFAULT_NAMESPACE, Tag.id.not_in(known_tags))
-                    .values(status="approved", origin=TAG_ORIGIN))
+            parts = taxonomy.split_path(path)
+            name = taxonomy.PATH_SEP.join(parts)
+            if parts and name.casefold() not in categories:
+                description = f'Posts tagged "{name}" in an imported file.'
+                categories[name.casefold()] = str(taxonomy.ensure_path(session, run, parts, description, status="approved", origin=ORIGIN).stable_id)
+        named = list(dict.fromkeys(categories[taxonomy.PATH_SEP.join(taxonomy.split_path(p)).casefold()] for p in row.tags if taxonomy.split_path(p)))
+        plan += [(item.id, stable_id, role, None) for stable_id, role in zip(named, ("primary", "secondary", *["other"] * len(named)))]
+    if plan:
+        taxonomy.lock_tree(session, user_id)
+        taxonomy.label(session, taxonomy.load(session, run), plan, source=ORIGIN)
     reindex(session, [item.id for item in held.values()])  # notes are searchable
     session.commit()
     summarize(session, user_id)  # rule-built, free

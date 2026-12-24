@@ -41,7 +41,7 @@ def _flat(item: dict) -> dict:
     cover = next((m["remote_url"] for m in item["media"] if m["type"] == "photo" and m["remote_url"]), None)
     return {"id": item["id"], "title": item["title"] or (item["body"] or "")[:80] or item["url"] or "", "note": item["note"] or "",
             "excerpt": item["body"] or "", "url": item["url"] or "", "folder": item["collections"][0]["name"] if item["collections"] else "",
-            "tags": ["/".join(t["path"]) for t in item["tags"]], "created": saved, "cover": cover or "", "favorite": item["starred"]}
+            "tags": ["/".join(t["path"]) for t in item["categories"]], "created": saved, "cover": cover or "", "favorite": item["starred"]}
 
 
 def _csv(batches: Iterator[list[dict]]) -> Iterator[str]:
@@ -60,8 +60,8 @@ def _csv(batches: Iterator[list[dict]]) -> Iterator[str]:
 
 def _html(batches: Iterator[list[dict]]) -> Iterator[str]:
     """Items without a folder first, then one <H3> per folder (a nested
-    folder keeps its whole path as the name). Tags carry their full path
-    ("AI/RAG") in TAGS. The lines are gathered per folder before anything
+    folder keeps its whole path as the name). Categories are written as TAGS,
+    each with its full path ("AI/RAG"). The lines are gathered per folder before anything
     is sent, since the format needs a folder's items together."""
     folders: dict[str, list[str]] = {"": []}
     for batch in batches:
