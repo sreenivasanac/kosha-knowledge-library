@@ -752,7 +752,8 @@ def s_score_labels(ctx: Ctx, stage: Stage):
     _report(ctx, tree, result, criteria, accept)
     ctx.answers["p"], ctx.last_alias = {i: round(m.confidence, 4) for i, a in result.items() for m in a.categories
                                         if m.role == "primary" and m.confidence is not None}, "p"
-    placed = sorted((i, m.category_stable_id, m.role) for i, a in result.items() for m in a.categories)
+    placed = sorted([(i, m.category_stable_id, m.role) for i, a in result.items() for m in a.categories]
+                    + [(i, m.facet_value_stable_id, "facet") for i, a in result.items() for ms in a.facets.values() for m in ms])
     if apply and read and _gate(ctx, stage, read, f"{len(read)} items filed as above", placed):
         savepoint.commit()
         ctx.batch_id = taxonomy.save_batch(ctx.session, ctx.user_id, before)

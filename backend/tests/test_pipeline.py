@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from constella.providers import Answer, JevError, Spend
+from constella.trace import writer as trace_writer
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
@@ -21,6 +22,7 @@ from kosha.models import (
     ItemCategory,
     ItemCollection,
     ItemEmbedding,
+    ItemEvalState,
     ItemLink,
     List,
     ListItem,
@@ -175,6 +177,13 @@ def owner_rules(session, user, path, ids, decision="pinned", role=None):
     tree = tree_of(session, user)
     taxonomy.rule(session, user.id, ids, tree.run, lambda: taxonomy.decide(
         session, user.id, ids, tree, kind="category", decision=decision, stable_id=str(tree.find(path).stable_id), role=role))
+    session.commit()
+
+
+def owner_rules_value(session, user, ref, ids, decision="pinned"):
+    tree = tree_of(session, user)
+    taxonomy.rule(session, user.id, ids, tree.run, lambda: taxonomy.decide(
+        session, user.id, ids, tree, kind="facet_value", decision=decision, stable_id=str(tree.facet_value(ref).stable_id)))
     session.commit()
 
 
@@ -455,6 +464,25 @@ def test_score_labels_which_one_and_how_well(session, user, lib, fake, filed):
 
 
 # --- Enriching --------------------------------------------------------------
+def test_a_facet_round_leaves_what_the_category_round_noted(session, user, lib, fake, filed):
+    confirmed(session, user, "all | score_labels targets categories >= 0.96 apply")  # nothing is sure enough, all is judged
+    noted = lambda: {s.item_id: (s.evaluated_hash, s.near_misses) for s in session.scalars(  # noqa: E731
+        select(ItemEvalState).execution_options(populate_existing=True))}
+    before = noted()
+    assert q(session, user, "where state:unplaced")["n"] == len(before) == lib["all"] - 1 and all(h and near for h, near in before.values())
+    confirmed(session, user, "all | score_labels targets facets >= 0.96 apply")
+    assert noted() == before and q(session, user, "where state:unplaced")["n"] == lib["all"] - 1
+
+
+def test_facets_a_round_would_write_are_counted_and_confirmed(session, user, lib, fake, filed):
+    text = "all | score_labels targets facets apply"
+    held = q(session, user, text)
+    owner_rules_value(session, user, "use/dinner", [lib["cook"][0]], "rejected")  # what would be written is no longer what was shown
+    assert q(session, user, text, confirm=held["confirm"])["confirm"] and q(session, user, "where facet:use/dinner")["n"] == 0
+    assert f"filed={N_COOK - 2 + N_ROBOT} of={lib['all'] - 1}" in confirmed(session, user, text)["text"]
+    assert q(session, user, "where facet:use/dinner")["n"] == N_COOK - 2
+
+
 def test_enrich_fetch_reads_links_once(session, user, lib, monkeypatch):
     from constella.enrich import LinkMeta
 
@@ -636,6 +664,10 @@ def test_a_trial_leaves_the_library_alone(session, user, lib, client, filed):
     page = client.get(f"/api/runs/{run.id}/trace")
     assert page.status_code == 200 and "how far along" in page.text and "allow-same-origin" not in page.headers["content-security-policy"] and "default-src 'none'" in page.text
     assert client.get(f"/api/runs/{main}/trace").status_code == 404
+    # A page read once still shows a step that came right after, though no later step pushes it out.
+    q(session, user, "all | count", run_id=run.id, reason="one more look")
+    assert "one more look" in client.get(f"/api/runs/{run.id}/trace").text
+    assert trace_writer.PAGE_EVERY_S > 0  # a library's own setting, for every trace in this process
     # a run's own budget is a hard stop
     run.params = {**run.params, "budget_usd": 0.0361}
     session.commit()
@@ -871,6 +903,16 @@ def test_mcp_changes_to_the_owners_categories_need_confirm(session, user, lib):
     owner_rules(session, user, "Yours", [a])
     assert op(op="delete", path="Yours").startswith("PREVIEW")
     session.rollback()
+    # a facet of the owner's counts by itself, also when an agent made every value in it (or there is none)
+    run = taxonomy.get_run(session, user.id)
+    taxonomy.save_facet(session, run, {"name": "Use", "description": "What for."})
+    session.commit()
+    assert op(op="add_value", facet="use", name="Try", description="Try this") == "add_value use/Try: ok"
+    for change in ({"op": "update_facet", "description": "Else"}, {"op": "delete_facet"}):
+        assert op(facet="use", **change).startswith(f"PREVIEW {change['op']} use") and [f.description for f in tree_of(session, user).facets.values()] == ["What for."]
+        session.rollback()
+    assert op(op="create_facet", name="Mood", description="How it feels", values=[{"name": "Calm", "description": "Calm"}]).endswith("ok")
+    assert op(op="delete_facet", facet="mood") == "delete_facet mood: ok"  # the agent's own
     # in a trial everything applies at once, and the library does not move
     trial = runs.start(session, user.id, "trial", "x").id
     assert op(trial, op="move", path="Yours", parent="Fake") == "move Yours: ok"

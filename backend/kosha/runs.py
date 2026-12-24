@@ -101,7 +101,7 @@ def out(session: Session, user_id: int, run: OrganizationRun) -> dict:
     return {"id": run.id, "name": run.name, "status": "trial" if s["status"] in TRIAL_STATUSES else s["status"], "created_at": run.created_at,
             "total": s["items"], "placed": s["placed"], "uncategorized": s["unplaced"] + s["unscored"], "doubtful": s["doubtful"],
             "moved": 0 if run.id == active else len(diff(session, user_id, run.id, active)), "spend_usd": s["spend_usd"],
-            "has_trace": trace_store.page(run.id) is not None}
+            "has_trace": trace_store.exists(run.id)}
 
 
 def listed(session: Session, user_id: int) -> list[OrganizationRun]:
@@ -112,11 +112,18 @@ def listed(session: Session, user_id: int) -> list[OrganizationRun]:
         .order_by(OrganizationRun.id.desc())))
 
 
+def _hold_trial(session: Session, user_id: int, run: OrganizationRun) -> None:
+    """Take the lock, then check that the run is still an open trial: another request may have promoted or closed it since it was read."""
+    lock_tree(session, user_id)
+    session.refresh(run)
+    if run.status not in TRIAL_STATUSES:
+        raise TaxonomyError(f"Run {run.id} is not an open trial", 409)
+
+
 def close(session: Session, user_id: int, run: OrganizationRun, discard: bool = False) -> dict:
     """An agent has finished a trial: it waits for the owner's review (or is
     thrown away). Its spend is kept on the row and its trace is closed."""
-    if run.status not in TRIAL_STATUSES:
-        raise TaxonomyError(f"Run {run.id} is not an open trial", 409)
+    _hold_trial(session, user_id, run)
     run.status, run.finished_at = "discarded" if discard else "review", datetime.now(UTC)
     result = status(session, user_id, run)
     run.spend_usd = Decimal(str(result["spend_usd"]))
@@ -145,47 +152,75 @@ def _shared_keys(new: Loaded, old: Loaded) -> dict[int, str]:
     return keys
 
 
+def _filed(session: Session, user_id: int, run_id: int) -> dict[int, dict[int, str]]:
+    """{item id: {category id: role}}"""
+    held: dict[int, dict[int, str]] = {}
+    for item_id, category_id, role in session.execute(select(ItemCategory.item_id, ItemCategory.category_id, ItemCategory.role).join(
+            Item, Item.id == ItemCategory.item_id).where(ItemCategory.user_id == user_id, ItemCategory.run_id == run_id, *VISIBLE)):
+        held.setdefault(item_id, {})[category_id] = role
+    return held
+
+
+def _main_of(filed: dict[int, dict[int, str]]) -> dict[int, int]:
+    return {item_id: category_id for item_id, held in filed.items() for category_id, role in held.items() if role == "primary"}
+
+
 def _main_categories(session: Session, user_id: int, run_id: int) -> dict[int, int]:
-    return dict(session.execute(select(ItemCategory.item_id, ItemCategory.category_id).join(Item, Item.id == ItemCategory.item_id).where(
-        ItemCategory.user_id == user_id, ItemCategory.run_id == run_id, ItemCategory.role == "primary", *VISIBLE)).all())
+    return _main_of(_filed(session, user_id, run_id))
 
 
 def diff(session: Session, user_id: int, run_id: int, against_id: int) -> dict[int, tuple[str, int | None]]:
-    """Every item whose main category differs: {item id: (moved | added | removed, the category it had)}."""
+    """Every item filed differently: {item id: (what changed, the main category it had)}.
+    The main category "moved", was "added" or "removed"; or it is the same and
+    the item gained or lost another one ("second")."""
     keys = _shared_keys(load(session, get_run(session, user_id, run_id)), load(session, get_run(session, user_id, against_id)))
-    new, old = _main_categories(session, user_id, run_id), _main_categories(session, user_id, against_id)
+    new, old = _filed(session, user_id, run_id), _filed(session, user_id, against_id)
+    main, main_before = _main_of(new), _main_of(old)
     changed = {}
     for item_id in new.keys() | old.keys():
-        now, before = new.get(item_id), old.get(item_id)
+        now, before = main.get(item_id), main_before.get(item_id)
         if before is None:
             changed[item_id] = ("added", None)
         elif now is None:
             changed[item_id] = ("removed", before)
         elif keys[now] != keys[before]:
             changed[item_id] = ("moved", before)
+        elif {keys[c] for c in new[item_id]} != {keys[c] for c in old[item_id]}:
+            changed[item_id] = ("second", before)
     return changed
 
 
+def arrivals(session: Session, user_id: int, new: Loaded, old: Loaded) -> dict[int, set[int]]:
+    """{category id of the new run: the items it holds, itself or inside it, in a
+    category they did not have before}. A post that only went deeper into a
+    branch arrived in it too: it is what a verdict on the branch is about."""
+    keys = _shared_keys(new, old)
+    had = {item_id: {keys[c] for c in held} for item_id, held in _filed(session, user_id, old.run.id).items()}
+    found: dict[int, set[int]] = {c.id: set() for c in new.categories.values()}
+    for item_id, held in _filed(session, user_id, new.run.id).items():
+        for category_id in held:
+            if keys[category_id] not in had.get(item_id, ()):
+                for ancestor in str(new.category_by_id[category_id].path).split("."):
+                    found[int(ancestor)].add(item_id)
+    return found
+
+
+def arrived_in(session: Session, user_id: int, run_id: int, against_id: int, category_id: int) -> set[int]:
+    new, old = load(session, get_run(session, user_id, run_id)), load(session, get_run(session, user_id, against_id))
+    if category_id not in new.category_by_id:
+        raise TaxonomyError("No such category in this run", 404)
+    return arrivals(session, user_id, new, old)[category_id]
+
+
 def gains_and_losses(session: Session, user_id: int, run_id: int, against_id: int) -> tuple[dict[int, int], dict[int, int], set[int]]:
-    """Per category of the run, its whole branch counted: items it has that the
-    same category did not have before, items it no longer has, and the
-    categories that are new."""
+    """Per category of the run, its whole branch counted: how many items arrived
+    (see `arrivals`), how many left something inside it, and the categories that
+    are new. A post that changed places inside the branch is in both numbers."""
     new, old = load(session, get_run(session, user_id, run_id)), load(session, get_run(session, user_id, against_id))
     keys = _shared_keys(new, old)
-    by_key: dict[str, list[set[int]]] = {}
-    for side, loaded in enumerate((new, old)):
-        for item_id, category_id in session.execute(select(ItemCategory.item_id, ItemCategory.category_id).join(
-                Item, Item.id == ItemCategory.item_id).where(ItemCategory.run_id == loaded.run.id, ItemCategory.user_id == user_id, *VISIBLE)):
-            for ancestor in str(loaded.category_by_id[category_id].path).split("."):
-                by_key.setdefault(keys[int(ancestor)], [set(), set()])[side].add(item_id)
-    gained, lost, fresh = {}, {}, set()
-    known = {keys[c.id] for c in old.categories.values()}
-    for c in new.categories.values():
-        now, before = by_key.get(keys[c.id], [set(), set()])
-        gained[c.id], lost[c.id] = len(now - before), len(before - now)
-        if keys[c.id] not in known:
-            fresh.add(c.id)
-    return gained, lost, fresh
+    gained = {c: len(items) for c, items in arrivals(session, user_id, new, old).items()}
+    left = {keys[c]: len(items) for c, items in arrivals(session, user_id, old, new).items()}
+    return gained, {c.id: left.get(keys[c.id], 0) for c in new.categories.values()}, {c.id for c in new.categories.values() if keys[c.id] not in left}
 
 
 # --- Reviewing a trial ----------------------------------------------------------
@@ -194,14 +229,13 @@ def review(session: Session, user_id: int, run: OrganizationRun, category_id: in
     """The owner's word on one category of a trial, with everything inside it.
 
     Approving accepts what is filed there except `exceptions` ({item id:
-    "previous" | "uncategorized"}). Those are rulings: the item is ruled out of
-    this category, and "previous" also pins it where the library has it now.
+    "previous" | "uncategorized"}). Those are rulings: "uncategorized" rules the
+    item out of this category; "previous" rules out only what the run added
+    there, and pins the item where the library has it now.
     Rejecting takes out what this run put there, in this run only (nothing is
     ruled for later runs), and `to` says whether those items go back to where
     they were. What the library already has there stays, and so do pins."""
-    if run.status not in TRIAL_STATUSES:
-        raise TaxonomyError(f"Run {run.id} is not an open trial", 409)
-    lock_tree(session, user_id)
+    _hold_trial(session, user_id, run)
     loaded, active = load(session, run), load(session, get_run(session, user_id))
     if category_id not in loaded.category_by_id:
         raise TaxonomyError("No such category in this run", 404)
@@ -215,15 +249,16 @@ def review(session: Session, user_id: int, run: OrganizationRun, category_id: in
     had = _in_branch(session, active.run.id, list(active.category_by_id))
     arrived = {i: new for i, held in inside.items() if (new := [s for s in held if keys[loaded.categories[s].id] not in had.get(i, ())])}
     moving = exceptions if verdict == "approved" else dict.fromkeys(arrived, to) if verdict == "rejected" else {}
+    out_of = {i: arrived.get(i, inside[i]) if verdict == "rejected" or where == "previous" else inside[i] for i, where in moving.items()}
     marks = (run.params or {}).get("review", {})
-    before = {**snapshot(session, user_id, list(moving), [run.id, active.run.id]), "review": marks}
+    before = {**snapshot(session, user_id, list(moving), [run.id, active.run.id], rulings=verdict == "approved" and bool(moving)), "review": marks}
     # Where each item goes back to: its main category in the library, when this run has it and that is not where it is now.
     main, here = _main_categories(session, user_id, active.run.id), {keys[c.id]: s for s, c in loaded.categories.items()}
     home = {i: here.get(keys[main[i]]) for i, where in moving.items() if where == "previous" and i in main}
-    home = {i: s for i, s in home.items() if s and s not in (inside if verdict == "approved" else arrived)[i]}
+    home = {i: s for i, s in home.items() if s and s not in out_of[i]}
     if verdict == "approved" and moving:
         for item_id in moving:
-            for stable_id in inside[item_id]:
+            for stable_id in out_of[item_id]:
                 decide(session, user_id, [item_id], loaded, kind="category", decision="rejected", stable_id=stable_id)
         for stable_id in set(home.values()):
             decide(session, user_id, [i for i, s in home.items() if s == stable_id], loaded, kind="category", stable_id=stable_id, role="primary")
@@ -231,7 +266,7 @@ def review(session: Session, user_id: int, run: OrganizationRun, category_id: in
             reconcile(session, side, list(moving))
     elif moving:
         for stable_id in branch:
-            unlabel(session, loaded, [i for i, new in arrived.items() if stable_id in new], stable_id)
+            unlabel(session, loaded, [i for i, held in out_of.items() if stable_id in held], stable_id)
         label(session, loaded, [(i, s, "primary", None) for i, s in home.items()])
     run.params = {**(run.params or {}), "review": {**{k: v for k, v in marks.items() if k not in branch}, **(dict.fromkeys(branch, verdict) if verdict else {})}}
     batch = save_batch(session, user_id, before)
@@ -298,7 +333,7 @@ def _switch(session: Session, user_id: int, target: OrganizationRun, action: str
     after = _main_categories(session, user_id, target.id)
     pinned = set(session.scalars(select(ItemCategory.item_id).where(ItemCategory.run_id == target.id, ItemCategory.source == "human")))
     result = {"run": target.id, "applied": confirmed, "moved": changed.count("moved"), "newly_placed": changed.count("added"),
-              "no_longer_placed": changed.count("removed"), "decisions_kept": len(pinned),
+              "no_longer_placed": changed.count("removed"), "second_changed": changed.count("second"), "decisions_kept": len(pinned),
               "decisions_changed": sum(before.get(i) != after.get(i) for i in before.keys() | after.keys()), "missing_targets": missing}
     if not confirmed:
         savepoint.rollback()
@@ -318,8 +353,7 @@ def _switch(session: Session, user_id: int, target: OrganizationRun, action: str
 
 def promote(session: Session, user_id: int, run: OrganizationRun, confirm: str | None = None) -> dict:
     """Show a trial run as the library, with the owner's rulings applied to it."""
-    if run.status not in TRIAL_STATUSES:
-        raise TaxonomyError(f"Run {run.id} is not an open trial", 409)
+    _hold_trial(session, user_id, run)
     result = _switch(session, user_id, run, "promote", confirm)
     if result["applied"]:
         trace_store.close(run.id)

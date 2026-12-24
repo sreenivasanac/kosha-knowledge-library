@@ -63,7 +63,8 @@ def list_items(
     rerank: Literal["none", "voyage", "jev"] = Query("none", description="Paid second stage on the top 50 of a ranked search"),
     weak: bool = Query(False, description="Also show the weaker matches a ranked search leaves out (see weak_hidden)"),
     run_id: int | None = Query(None, description="Read `category:`, `state:` and each item's filing as in this organization run"),
-    diff_against: int | None = Query(None, description="Also say how each item's main category differs from this run (`diff`)"),
+    diff_against: int | None = Query(None, description="Also say how each item's filing differs from this run (`diff`)"),
+    arrived_in: int | None = Query(None, description="Only what `run_id` put in this category or inside it, compared with `diff_against`"),
     page: int = Query(1, ge=1),
     page_size: int = Query(DEFAULT_PAGE_SIZE, description=f"One of {PAGE_SIZES}"),
     user: User = Depends(current_user),
@@ -80,8 +81,13 @@ def list_items(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"mode must be one of {MODES}")
     run = taxonomy_service.get_run(session, user.id, run_id)
     changes = runs.diff(session, user.id, run.id, diff_against) if diff_against is not None else None
+    where = []
+    if arrived_in is not None:
+        if diff_against is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "arrived_in needs diff_against")
+        where.append(Item.id.in_(runs.arrived_in(session, user.id, run.id, diff_against, arrived_in)))
     if q is None and sort is None:
-        items, total = fetch_page(session, user.id, conditions(filters), page, page_size)
+        items, total = fetch_page(session, user.id, [*conditions(filters), *where], page, page_size)
         return {
             "items": serialize_items(session, user.id, items, run_id=run.id, changes=changes), "page": page, "page_size": page_size,
             "total": total, "pages": math.ceil(total / page_size),
@@ -91,8 +97,8 @@ def list_items(
     sent = filters.model_copy(update={k: None for k in ("is_saved", "archived") if k not in filters.model_fields_set})
     try:
         found = search(session, user.id, q or "", mode=mode, sort=sort, page=page, page_size=page_size,
-                       snapshot_id=snapshot_id, rerank=rerank, weak=weak, extra_where=conditions(sent),
-                       extra_key=f"{sent.model_dump_json(exclude_none=True)}|{run.id}|{diff_against}", run_id=run.id, moved=changes)
+                       snapshot_id=snapshot_id, rerank=rerank, weak=weak, extra_where=[*conditions(sent), *where],
+                       extra_key=f"{sent.model_dump_json(exclude_none=True)}|{run.id}|{diff_against}|{arrived_in}", run_id=run.id, moved=changes)
     except QueryError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, exc.as_dict()) from None
     except EmbeddingError as exc:

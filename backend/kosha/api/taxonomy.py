@@ -13,7 +13,7 @@ from kosha import runs, trace_store
 from kosha import taxonomy_service as taxonomy
 from kosha.api.items import get_item
 from kosha.auth import current_user
-from kosha.db import get_session
+from kosha.db import get_session, lock_tree
 from kosha.items_query import state_condition
 from kosha.models import Category, HumanDecision, IntentQuestion, Item, ItemCategory, ItemFacet, OrganizationRun, User
 from kosha.schemas import (
@@ -96,6 +96,8 @@ def get_taxonomy(run_id: int | None = None, user: User = Depends(current_user), 
 # --- Categories -------------------------------------------------------------
 # Every change goes to the active run, unless `run_id` names a trial.
 def editable(session: Session, user: User, run_id: int | None) -> OrganizationRun:
+    """The run to change. Takes the lock first, so that it cannot be put away between this check and the change."""
+    lock_tree(session, user.id)
     run = taxonomy.get_run(session, user.id, run_id)
     if run.id != taxonomy.active_run_id(session, user.id) and run.status not in taxonomy.TRIAL_STATUSES:
         raise HTTPException(status.HTTP_409_CONFLICT, "Only the active run and open trials can be changed")
@@ -209,7 +211,7 @@ def decide(item_id: int, body: DecisionIn, run_id: int | None = None, user: User
     `rejected_subtree` with everything inside it), or pin its state. The path is
     one of the active run, or of `run_id`; the ruling holds in every run."""
     item = get_item(session, user, item_id)
-    loaded = taxonomy.load(session, taxonomy.get_run(session, user.id, run_id))
+    loaded = taxonomy.load(session, editable(session, user, run_id))
     target = body.target_stable_id
     if body.kind != "state" and target is None:
         found = loaded.find(body.path or []) if body.kind == "category" else loaded.facet_value("/".join(body.path or []))

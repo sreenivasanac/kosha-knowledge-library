@@ -253,8 +253,10 @@ def decide(session: Session, user_id: int, ids: Collection[int], loaded: Loaded,
     held = defaultdict(list)
     for d in _decisions(session, user_id, ids):
         held[d.item_id].append(d)
-    filed = set(session.scalars(select(ItemCategory.item_id).where(ItemCategory.run_id == loaded.run.id, ItemCategory.role == "primary",
-                                                                    ItemCategory.item_id == func.any(list(ids)))))
+    # Items whose main category is another one than this.
+    filed = set() if kind != "category" else set(session.scalars(select(ItemCategory.item_id).where(
+        ItemCategory.run_id == loaded.run.id, ItemCategory.role == "primary", ItemCategory.item_id == func.any(list(ids)),
+        ItemCategory.category_id != loaded.categories[stable_id].id)))
     facet = loaded.facet_of(loaded.values[stable_id]) if kind == "facet_value" else None
     gone, rows = [], []
     for item_id in dict.fromkeys(ids):
@@ -372,7 +374,11 @@ def reconcile(session: Session, loaded: Loaded, ids: Collection[int], held: Mapp
         session.execute(delete(model).where(model.run_id == run.id, model.item_id == func.any(ids)))
         _insert(session, model, rows)
     if scored is not None:
-        _write_evaluations(session, run, {i: result[str(i)] for i in ids if str(i) in result})
+        found = {i: result[str(i)] for i in ids if str(i) in result}
+        judged = {i for i in found if str(i) in (choices or {}) or loaded.categories.keys() & scored.get(str(i), {}).keys()}
+        _write_evaluations(session, run, {i: found[i] for i in judged}, ("evaluated_hash", "doubtful_json", "near_misses_json"))
+        # A round that asked only about facets says nothing about where else an item could be filed.
+        _write_evaluations(session, run, {i: a for i, a in found.items() if i not in judged}, ("doubtful_json",))
     session.flush()
     return {i: result[str(i)] for i in ids if str(i) in result}
 
@@ -391,14 +397,15 @@ def _resolved(taxonomy: core.Taxonomy, held: core.Assignment) -> core.Assignment
     return replace(held, categories=list(categories.values()), facets=by_facet)
 
 
-def _write_evaluations(session: Session, run: OrganizationRun, found: dict[int, core.Assignment]) -> None:
+def _write_evaluations(session: Session, run: OrganizationRun, found: dict[int, core.Assignment], columns: tuple[str, ...]) -> None:
+    """Note what a round found. Of an item noted before, only `columns` change."""
     rows = [{"item_id": i, "run_id": run.id, "user_id": run.user_id, "evaluated_hash": a.evaluated_hash,
              "doubtful_json": a.doubtful_criterion_keys, "near_misses_json": [[sid, round(p, 4)] for sid, p in a.near_misses]}
             for i, a in found.items()]
     for start in range(0, len(rows), INSERT_CHUNK):
         statement = insert(ItemEvalState.__table__).values(rows[start:start + INSERT_CHUNK])
         session.execute(statement.on_conflict_do_update(index_elements=["item_id", "run_id"], set_={
-            **{c: statement.excluded[c] for c in ("evaluated_hash", "doubtful_json", "near_misses_json")}, "updated_at": func.now()}))
+            **{c: statement.excluded[c] for c in columns}, "updated_at": func.now()}))
 
 
 def label(session: Session, loaded: Loaded, plan: Iterable[tuple[int, str, str | None, float | None]], source: str = "agent") -> dict:
@@ -506,7 +513,7 @@ def rule(session: Session, user_id: int, ids: Collection[int], run: Organization
     records the rulings (`decide`, `clear`), then every run on screen follows them."""
     lock_tree(session, user_id)
     others = [r.id for r in shown_runs(session, user_id) if r.id != run.id]
-    before = snapshot(session, user_id, ids, [run.id, *others])
+    before = snapshot(session, user_id, ids, [run.id, *others], rulings=True)
     change()
     apply_rulings(session, user_id, ids)
     return save_batch(session, user_id, before)
@@ -541,9 +548,12 @@ EVAL_COLUMNS = ("item_id", "run_id", "user_id", "evaluated_hash", "skipped", "do
 DECISION_COLUMNS = ("user_id", "item_id", "target_kind", "target_stable_id", "facet_stable_id", "decision", "role", "pinned_state")
 
 
-def snapshot(session: Session, user_id: int, ids: Collection[int], run_ids: Collection[int], evaluations: bool = False) -> dict:
-    """How these items are filed now in these runs, and what the owner ruled on
-    them, for one undo batch. `evaluations` adds what the scorer noted (a scoring round replaces it)."""
+def snapshot(session: Session, user_id: int, ids: Collection[int], run_ids: Collection[int], *, evaluations: bool = False,
+             rulings: bool = False) -> dict:
+    """How these items are filed now in these runs, for one undo batch.
+    `evaluations` adds what the scorer noted (a scoring round replaces it), and
+    `rulings` what the owner ruled: only for an action that changes rulings, so
+    that undoing any other leaves them alone."""
     ids = list(dict.fromkeys(ids))
     row_dict = lambda row, columns: {c: str(v) if isinstance(v := getattr(row, c), uuid.UUID) else v for c in columns}  # noqa: E731
     before = {"run_id": next(iter(run_ids)), "filing": {"ids": ids, "run_ids": list(run_ids)}}
@@ -553,11 +563,20 @@ def snapshot(session: Session, user_id: int, ids: Collection[int], run_ids: Coll
     if evaluations:
         before["filing"]["item_eval_state"] = [row_dict(r, EVAL_COLUMNS) for r in session.scalars(select(ItemEvalState).where(
             ItemEvalState.run_id == func.any(list(run_ids)), ItemEvalState.item_id == func.any(ids)))]
-    before["filing"]["human_decisions"] = [row_dict(d, DECISION_COLUMNS) for d in _decisions(session, user_id, ids)]
+    if rulings:
+        before["filing"]["human_decisions"] = _ruling_rows(session, user_id, ids)
     return before
 
 
+def _ruling_rows(session: Session, user_id: int, ids: Collection[int]) -> list[dict]:
+    """The rulings on these items as an undo batch keeps them, in an order of their own (a step down changes a row in place)."""
+    rows = [{c: str(v) if isinstance(v := getattr(d, c), uuid.UUID) else v for c in DECISION_COLUMNS} for d in _decisions(session, user_id, ids)]
+    return sorted(rows, key=lambda r: [str(r[c]) for c in DECISION_COLUMNS])
+
+
 def save_batch(session: Session, user_id: int, before: dict) -> int:
+    if "human_decisions" in before.get("filing", {}):  # and how the action left them: see `restore`
+        before["filing"]["rulings_after"] = _ruling_rows(session, user_id, before["filing"]["ids"])
     batch = UndoBatch(user_id=user_id, before={"items": [], **before})
     session.add(batch)
     session.flush()
@@ -565,7 +584,11 @@ def save_batch(session: Session, user_id: int, before: dict) -> int:
 
 
 def restore(session: Session, user_id: int, before: dict) -> None:
-    """Put a snapshot back. Refused once another run is active: its batches describe a library that is no longer shown."""
+    """Put a snapshot back. Refused once another run is active: its batches
+    describe a library that is no longer shown. What the owner ruled after the
+    batch always holds: undoing one of their own rulings is refused when a later
+    one is about the same items, and the labels put back by any other undo are
+    filed under the rulings of now."""
     lock_tree(session, user_id)
     run = session.get(OrganizationRun, before["run_id"])
     if run is None or run.user_id != user_id or (run.id != active_run_id(session, user_id) and run.status not in TRIAL_STATUSES):
@@ -574,8 +597,11 @@ def restore(session: Session, user_id: int, before: dict) -> None:
         run.params = {**(run.params or {}), "review": before["review"]}
     filing = before["filing"]
     ids = list(session.scalars(select(Item.id).where(Item.user_id == user_id, Item.id == func.any(filing["ids"]))))
-    session.execute(delete(HumanDecision).where(HumanDecision.user_id == user_id, HumanDecision.item_id == func.any(ids)))
-    _insert(session, HumanDecision, [d for d in filing["human_decisions"] if d["item_id"] in ids])
+    if "human_decisions" in filing:
+        if _ruling_rows(session, user_id, ids) != [d for d in filing["rulings_after"] if d["item_id"] in ids]:
+            raise TaxonomyError("You ruled on some of these posts again after this change. Undo the later change first.", 409)
+        session.execute(delete(HumanDecision).where(HumanDecision.user_id == user_id, HumanDecision.item_id == func.any(ids)))
+        _insert(session, HumanDecision, [d for d in filing["human_decisions"] if d["item_id"] in ids])
     for model, key, node in ((ItemCategory, "category_id", Category), (ItemFacet, "facet_value_id", FacetValue)):
         session.execute(delete(model).where(model.run_id == func.any(filing["run_ids"]), model.item_id == func.any(ids)))
         rows = [r for r in filing[model.__tablename__] if r["item_id"] in ids]
@@ -584,6 +610,12 @@ def restore(session: Session, user_id: int, before: dict) -> None:
     if "item_eval_state" in filing:
         session.execute(delete(ItemEvalState).where(ItemEvalState.run_id == func.any(filing["run_ids"]), ItemEvalState.item_id == func.any(ids)))
         _insert(session, ItemEvalState, [r for r in filing["item_eval_state"] if r["item_id"] in ids])
+    if "human_decisions" not in filing:
+        session.flush()
+        ruled = {d.item_id for d in _decisions(session, user_id, ids)}
+        for run_id in filing["run_ids"]:
+            pinned_then = {r["item_id"] for r in (*filing["item_categories"], *filing["item_facets"]) if r["run_id"] == run_id and r["source"] == HUMAN}
+            reconcile(session, load(session, session.get(OrganizationRun, run_id)), sorted((ruled | pinned_then) & set(ids)))
 
 
 # --- Changing the tree ------------------------------------------------------------
@@ -616,8 +648,15 @@ def create_category(session: Session, run: OrganizationRun, name: str, descripti
                     scorable: bool = True, color: str | None = None, status: str = "approved", origin: str = HUMAN) -> Category:
     lock_tree(session, run.user_id)
     loaded = load(session, run)
+    return _add_category(session, loaded, name, description, _category(loaded, parent_id) if parent_id is not None else None,
+                         scorable=scorable, color=color, status=status, origin=origin)
+
+
+def _add_category(session: Session, loaded: Loaded, name: str, description: str, parent: Category | None, *, scorable: bool = True,
+                  color: str | None = None, status: str, origin: str) -> Category:
+    """One new row, also put into `loaded.categories`, where the next one looks for its siblings."""
+    run, parent_id = loaded.run, parent.id if parent else None
     name, description = _checked("category", name, description)
-    parent = _category(loaded, parent_id) if parent_id is not None else None
     slug = free_slug(name, _check_sibling(loaded, name, parent_id))
     new_id = session.scalar(categories_id_seq)
     row = Category(id=new_id, user_id=run.user_id, run_id=run.id, stable_id=uuid.uuid4(), parent_id=parent_id,
@@ -626,24 +665,37 @@ def create_category(session: Session, run: OrganizationRun, name: str, descripti
                    sort=max((c.sort for c in _siblings(loaded, parent_id)), default=-1) + 1)
     session.add(row)
     _flush(session, "category")
+    loaded.categories[str(row.stable_id)] = row
     return row
 
 
 def ensure_path(session: Session, run: OrganizationRun, path: str | Iterable[str], description: str | None, *, status: str, origin: str) -> Category:
-    """The category at this path, made with any missing parents. A parent made on
-    the way gets a plain description of what it groups."""
-    parts = split_path(path)
-    if not parts:
-        raise TaxonomyError("A category name is missing")
+    """The category at this path, made with any missing parents."""
+    return ensure_paths(session, run, [(path, description)], status=status, origin=origin)[0]
+
+
+def ensure_paths(session: Session, run: OrganizationRun, wanted: Iterable[tuple[str | Iterable[str], str | None]], *, status: str,
+                 origin: str) -> list[Category]:
+    """The category at each (path, description), made with any missing parents. A
+    parent made on the way gets a plain description of what it groups. The run is
+    read once, however many paths there are."""
     lock_tree(session, run.user_id)
-    found = None
-    for depth in range(1, len(parts) + 1):
-        existing = load(session, run).find(parts[:depth])
-        if existing is None:
-            text_ = description if depth == len(parts) else f"Everything about {parts[depth - 1]}, including {parts[depth]}."
-            existing = create_category(session, run, parts[depth - 1], text_ or "", parent_id=found.id if found else None, status=status, origin=origin)
-        found = existing
-    return found
+    loaded = load(session, run)
+    at = {tuple(n.casefold() for n in loaded.names(s)): c for s, c in loaded.categories.items()}
+    result = []
+    for path, description in wanted:
+        parts = split_path(path)
+        if not parts:
+            raise TaxonomyError("A category name is missing")
+        found = None
+        for depth in range(1, len(parts) + 1):
+            key = tuple(p.casefold() for p in parts[:depth])
+            if key not in at:
+                text_ = description if depth == len(parts) else f"Everything about {parts[depth - 1]}, including {parts[depth]}."
+                at[key] = _add_category(session, loaded, parts[depth - 1], text_ or "", found, status=status, origin=origin)
+            found = at[key]
+        result.append(found)
+    return result
 
 
 CATEGORY_FIELDS = ("scorable", "color", "sort", "status")

@@ -131,9 +131,10 @@ def _outline(session, user: User, loaded: taxonomy.Loaded) -> str:
 
 
 def _touches(session, user: User, loaded: taxonomy.Loaded, stable_ids: set[str]) -> dict[str, int]:
-    """What of the owner's an operation on these categories or facet values would reach."""
-    rows = [n for s in stable_ids if (n := loaded.categories.get(s) or loaded.values.get(s))]
-    mine = [r for r in rows if r.origin == AGENT and r.status != "approved"]  # an agent's own, once approved, is the owner's
+    """What of the owner's an operation on these categories, facets or facet values would reach."""
+    rows = [n for s in stable_ids if (n := loaded.categories.get(s) or loaded.facets.get(s) or loaded.values.get(s))]
+    # An agent's own, once approved, is the owner's. A facet has no origin: only an agent makes one that is not approved.
+    mine = [r for r in rows if r.status != "approved" and getattr(r, "origin", AGENT) == AGENT]
     return {"nodes": len(rows), "owners": len(rows) - len(mine), "pinned_posts": len(taxonomy.pinned_to(session, loaded, stable_ids))}
 
 
@@ -205,7 +206,7 @@ def _taxonomy_op(session, user: User, run_id: int | None, op: dict) -> str:
         change = lambda: taxonomy.save_facet(session, run, {k: op.get(k) for k in ("name", "description", "selection", "values")}, None, AGENT, "proposed")  # noqa: E731
     elif kind in ("update_facet", "delete_facet"):
         row, name = facet(), text_of("facet")
-        touched = {s for s, v in loaded.values.items() if v.facet_id == row.id}
+        touched = {str(row.stable_id), *(s for s, v in loaded.values.items() if v.facet_id == row.id)}
         change = (lambda: taxonomy.delete_facet(session, run, row.id)) if kind == "delete_facet" else (
             lambda: taxonomy.save_facet(session, run, {k: op[k] for k in ("name", "description", "selection") if op.get(k)}, row.id, AGENT, "proposed"))
     elif kind == "add_value":
@@ -227,7 +228,7 @@ def _taxonomy_op(session, user: User, run_id: int | None, op: dict) -> str:
         digest = digest_of("taxonomy", json.dumps({k: v for k, v in op.items() if k != "confirm"}, sort_keys=True, default=str),
                            run.id, repr(loaded.core), taxonomy.decisions_version(session, user.id))
         if not confirm_ok(user.id, digest, op.get("confirm")):
-            return (f"PREVIEW {kind} {name}: nothing changed, later operations not run. It touches {reach['nodes']} categories or values in the "
+            return (f"PREVIEW {kind} {name}: nothing changed, later operations not run. It touches {reach['nodes']} categories, facets or values in the "
                     f"owner's library, {reach['owners']} of them made or approved by the owner, and {reach['pinned_posts']} posts the owner pinned there. "
                     f'To apply, send this operation again with "confirm": "{confirm_token(user.id, digest)}" (valid {CONFIRM_TTL_S // 60} min). '
                     "A trial run (`runs` start) shows the owner the change first.")

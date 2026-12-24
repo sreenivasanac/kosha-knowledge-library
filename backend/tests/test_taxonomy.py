@@ -167,6 +167,39 @@ def test_the_owners_word_beats_an_agent_and_can_be_taken_back(client, session, u
     assert filed(client, two) == before
 
 
+def test_pinning_a_category_a_post_already_has_keeps_its_place(client, session, user, items):
+    """"Yes, that is right" on either category must not swap the two."""
+    category(client, "Main"), category(client, "Side")
+    agent_files(session, user, "Main", items[:2], "primary"), agent_files(session, user, "Side", items[:2], "secondary")
+    decide(client, items[0], "Main"), decide(client, items[1], "Side")
+    assert filed(client, items[0]) == {"Main": ("primary", "human"), "Side": ("secondary", "agent")}
+    assert filed(client, items[1]) == {"Main": ("primary", "agent"), "Side": ("secondary", "human")}
+
+
+def test_undo_never_takes_a_later_ruling_with_it(client, session, user, items):
+    """Undoing what an agent filed puts back labels, not rulings; undoing a ruling is refused once a later one is about the same post."""
+    one, two = items[:2]
+    category(client, "AI"), category(client, "Cooking"), category(client, "Food")
+    agent_files(session, user, "Food", [one, two], "primary")
+    now = loaded(session, user)
+    before = taxonomy.snapshot(session, user.id, [one, two], [now.run.id])
+    agent_files(session, user, "AI", [one, two], "primary")
+    labelled = taxonomy.save_batch(session, user.id, before)
+    session.commit()
+    first = decide(client, one, "Cooking", role="primary")
+    second = decide(client, one, "AI", "rejected")
+    assert client.post(f"/api/undo/{labelled}").status_code == 204
+    assert filed(client, one) == {"Cooking": ("primary", "human"), "Food": ("secondary", "agent")}
+    assert filed(client, two) == {"Food": ("primary", "agent")}
+    assert len(client.get(f"/api/items/{one}").json()["human_decisions"]) == 2
+
+    refused = client.post(f"/api/undo/{first['undo_batch_id']}")
+    assert refused.status_code == 409 and "ruled on" in refused.json()["detail"]
+    for batch in (second, first):  # the latest first
+        assert client.post(f"/api/undo/{batch['undo_batch_id']}").status_code == 204
+    assert client.get(f"/api/items/{one}").json()["human_decisions"] == []
+
+
 def test_filing_many_items_at_once(client, session, user, items):
     cats = {n: category(client, n)["id"] for n in ("X", "Y")}
     use = {v["name"]: v["id"] for v in facet(client, "Use", ["Try", "Keep"])["values"]}
@@ -280,6 +313,31 @@ def test_undo_is_refused_once_another_run_is_active(client, session, user, items
     assert filed(client, items[0]) == {"AI": ("primary", "human")}
 
 
+def test_nothing_is_written_to_a_run_that_was_put_away(client, session, user, items):
+    category(client, "AI")
+    gone = runs.start(session, user.id, "gone", "manual")
+    runs.close(session, user.id, gone, discard=True)
+    decide(client, items[0], "AI", run=gone.id, status=409)
+    assert client.get(f"/api/items/{items[0]}").json()["human_decisions"] == []
+
+
+@pytest.mark.parametrize("action", [
+    lambda session, user_id, run, category_id: runs.review(session, user_id, run, category_id, "approved"),
+    lambda session, user_id, run, category_id: runs.close(session, user_id, run),
+    lambda session, user_id, run, category_id: runs.promote(session, user_id, run)], ids=["review", "close", "promote"])
+def test_a_trial_is_checked_again_once_the_lock_is_held(client, session, user, items, action):
+    """Another request promoted the run after this one had read it as an open trial."""
+    category(client, "AI")
+    trial = runs.start(session, user.id, "try", "manual")
+    held, category_id = taxonomy.get_run(session, user.id, trial.id), tree(client, trial.id)["AI"]["id"]
+    assert held.status == "running"
+    switch(client, f"/api/runs/{trial.id}/promote")
+    with pytest.raises(taxonomy.TaxonomyError, match="not an open trial"):
+        action(session, user.id, held, category_id)
+    session.rollback()
+    assert session.scalar(select(OrganizationRun.status).where(OrganizationRun.id == trial.id)) == "promoted"
+
+
 def test_runs_belong_to_one_account(client, session, user, items):
     stranger = new_user(session, "other@example.test", "a-long-password", "Other")
     session.commit()
@@ -354,6 +412,51 @@ def test_a_post_moved_deeper_goes_back_up(client, session, user, items, body):
     done = client.post(f"/api/runs/{run_id}/review", json={"category_id": tree(client, run_id)["AI"]["id"], **body, **(
         {"exceptions": [{"item_id": items[0]}]} if "exceptions" in body else {})}).json()
     assert in_run(client, run_id, items[0]) == ["AI"] and (done["moved_back"], done["uncategorized"]) == (1, 0)
+
+
+def test_a_second_category_counts_as_a_change(client, session, user, items):
+    """One post gains a second category, one loses its second, one only moves inside the branch, one stays as it is."""
+    gains, loses, deeper, same = items
+    ai = category(client, "AI")["id"]
+    category(client, "RAG", ai), category(client, "Agents", ai), category(client, "Cooking")
+    agent_files(session, user, "Cooking", [gains, loses, same], "primary"), agent_files(session, user, "AI/RAG", [loses], "secondary")
+    agent_files(session, user, "AI/RAG", [deeper], "primary")
+    active = taxonomy.active_run_id(session, user.id)
+    run_id = runs.start(session, user.id, "try", "embedding").id
+    agent_files(session, user, "Cooking", [gains, loses, same], "primary", run_id=run_id)
+    agent_files(session, user, "AI/Agents", [gains], "secondary", run_id=run_id), agent_files(session, user, "AI/Agents", [deeper], "primary", run_id=run_id)
+
+    listed = lambda **more: {i["id"]: i["diff"] for i in client.get("/api/items", params={  # noqa: E731
+        "run_id": run_id, "diff_against": active, "page_size": 100, **more}).json()["items"]}
+    moved = listed(q="is:moved")
+    assert {i: d["status"] for i, d in moved.items()} == {gains: "second", loses: "second", deeper: "moved"}
+    assert (moved[gains]["previous"], moved[gains]["previous_stays"]) == (["Cooking"], True)
+    trial = next(r for r in client.get("/api/runs").json() if r["id"] == run_id)
+    preview = client.post(f"/api/runs/{run_id}/promote", json={}).json()
+    assert trial["moved"] == 3 and (preview["moved"], preview["second_changed"]) == (1, 2)
+
+    # The number on a category is the number of posts listed for it, and of posts a verdict on it is about.
+    t = tree(client, run_id)
+    assert {p: (t[p]["gained"], t[p]["lost"]) for p in t} == {"AI": (2, 2), "AI/Agents": (2, 0), "AI/RAG": (0, 2), "Cooking": (0, 0)}
+    for path in t:
+        assert len(listed(arrived_in=t[path]["id"])) == t[path]["gained"], path
+    assert listed(arrived_in=t["AI"]["id"]).keys() == {gains, deeper}
+    assert client.get("/api/items", params={"run_id": run_id, "arrived_in": t["AI"]["id"]}).status_code == 422  # compared with what?
+
+    # Unticked, the post that only gained a category loses that one and stays where it was.
+    client.post(f"/api/runs/{run_id}/review", json={"category_id": t["AI"]["id"], "verdict": "approved", "exceptions": [{"item_id": gains}, {"item_id": deeper}]})
+    assert in_run(client, run_id, gains) == ["Cooking"] and in_run(client, run_id, deeper) == ["AI/RAG"]
+
+
+def test_an_exception_takes_out_what_arrived_and_not_what_was_there(client, session, user, items):
+    ai = category(client, "AI")["id"]
+    category(client, "RAG", ai), category(client, "Agents", ai)
+    agent_files(session, user, "AI/RAG", items[:2], "primary")
+    run_id = runs.start(session, user.id, "try", "embedding").id
+    agent_files(session, user, "AI/RAG", items[:2], "primary", run_id=run_id), agent_files(session, user, "AI/Agents", items[:2], "secondary", run_id=run_id)
+    client.post(f"/api/runs/{run_id}/review", json={"category_id": tree(client, run_id)["AI"]["id"], "verdict": "approved", "exceptions": [
+        {"item_id": items[0], "to": "previous"}, {"item_id": items[1], "to": "uncategorized"}]})
+    assert [in_run(client, run_id, i) for i in items[:2]] == [["AI/RAG"], []]
 
 
 def test_a_rejected_new_category_stays_out_of_the_library(client, session, user, items, trial):

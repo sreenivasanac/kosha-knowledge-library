@@ -254,17 +254,17 @@ def run_import(session: Session, user_id: int, rows: list[Row], dry_run: bool = 
             held.update({(source, i.source_id): i for i in session.scalars(select(Item).where(
                 Item.user_id == user_id, Item.source == source, Item.source_id.in_(ids[start:start + LOOKUP_CHUNK])))})
     run = taxonomy.get_run(session, user_id)
-    categories: dict[str, str] = {}  # path, without case -> stable id
+    paths: dict[str, list[str]] = {}  # path, without case -> its parts as first written
+    for _, row in wanted.values():
+        for parts in filter(None, map(taxonomy.split_path, row.tags)):
+            paths.setdefault(taxonomy.PATH_SEP.join(parts).casefold(), parts)
+    made = taxonomy.ensure_paths(session, run, [(p, f'Posts tagged "{taxonomy.PATH_SEP.join(p)}" in an imported file.') for p in paths.values()],
+                                 status="approved", origin=ORIGIN) if paths else []
+    categories = {key: str(category.stable_id) for key, category in zip(paths, made)}
     plan = []
     for key, (_, row) in wanted.items():
         item = held[key]
         item.note, item.starred = row.note, row.favorite
-        for path in row.tags:
-            parts = taxonomy.split_path(path)
-            name = taxonomy.PATH_SEP.join(parts)
-            if parts and name.casefold() not in categories:
-                description = f'Posts tagged "{name}" in an imported file.'
-                categories[name.casefold()] = str(taxonomy.ensure_path(session, run, parts, description, status="approved", origin=ORIGIN).stable_id)
         named = list(dict.fromkeys(categories[taxonomy.PATH_SEP.join(taxonomy.split_path(p)).casefold()] for p in row.tags if taxonomy.split_path(p)))
         plan += [(item.id, stable_id, role, None) for stable_id, role in zip(named, ("primary", "secondary", *["other"] * len(named)))]
     if plan:

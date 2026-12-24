@@ -7,6 +7,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from kosha import add_item, importers
+from kosha import taxonomy_service as taxonomy
 from kosha.api import portability
 from kosha.models import Category, Collection, Item, ItemCategory, ItemCollection, ItemMedia
 from tests.routes_fix import ensure_routes
@@ -91,6 +92,18 @@ def test_import_csv(client, session, user):
     assert session.scalar(select(Item.saved_at).where(Item.url == "https://example.net/one")) == datetime.fromtimestamp(1700000000, UTC)
     # The same URL added by hand is the same item.
     assert importers.classify("https://example.net/two")[1] == session.scalar(select(Item.source_id).where(Item.url == "https://example.net/two"))
+
+
+def test_import_with_many_tags_reads_the_categories_once(client, session, user, monkeypatch):
+    loads = []
+    real = taxonomy.load
+    monkeypatch.setattr(taxonomy, "load", lambda *a: loads.append(1) or real(*a))
+    rows = "\n".join(f'https://example.net/{n},Post {n},"Topic {n}/Part {n},Extra {n}"' for n in range(20))
+    done = client.post("/api/import", files={"file": ("many.csv", f"url,title,tags\n{rows}".encode())})
+    assert done.status_code == 200 and done.json()["created"] == 20, done.text
+    paths = {"/".join(c["path"]) for i in client.get("/api/items", params={"page_size": 100}).json()["items"] for c in i["categories"]}
+    assert paths == {p for n in range(20) for p in (f"Extra {n}", f"Topic {n}/Part {n}")}
+    assert len(loads) < 10  # and not once per tag
 
 
 def test_import_refusals(client, user, monkeypatch):
