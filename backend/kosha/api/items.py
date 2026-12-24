@@ -65,6 +65,7 @@ def list_items(
     run_id: int | None = Query(None, description="Read `category:`, `state:` and each item's filing as in this organization run"),
     diff_against: int | None = Query(None, description="Also say how each item's filing differs from this run (`diff`)"),
     arrived_in: int | None = Query(None, description="Only what `run_id` put in this category or inside it, compared with `diff_against`"),
+    no_arrival: bool = Query(False, description="Only items that differ from `diff_against`, are filed, and are in no category they were not in before"),
     page: int = Query(1, ge=1),
     page_size: int = Query(DEFAULT_PAGE_SIZE, description=f"One of {PAGE_SIZES}"),
     user: User = Depends(current_user),
@@ -86,6 +87,10 @@ def list_items(
         if diff_against is None:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "arrived_in needs diff_against")
         where.append(Item.id.in_(runs.arrived_in(session, user.id, run.id, diff_against, arrived_in)))
+    if no_arrival:
+        if diff_against is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "no_arrival needs diff_against")
+        where.append(Item.id.in_(runs.no_arrival(session, user.id, run.id, diff_against)))
     if q is None and sort is None:
         items, total = fetch_page(session, user.id, [*conditions(filters), *where], page, page_size)
         return {
@@ -98,7 +103,7 @@ def list_items(
     try:
         found = search(session, user.id, q or "", mode=mode, sort=sort, page=page, page_size=page_size,
                        snapshot_id=snapshot_id, rerank=rerank, weak=weak, extra_where=[*conditions(sent), *where],
-                       extra_key=f"{sent.model_dump_json(exclude_none=True)}|{run.id}|{diff_against}|{arrived_in}", run_id=run.id, moved=changes)
+                       extra_key=f"{sent.model_dump_json(exclude_none=True)}|{run.id}|{diff_against}|{arrived_in}|{no_arrival}", run_id=run.id, moved=changes)
     except QueryError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, exc.as_dict()) from None
     except EmbeddingError as exc:
@@ -168,7 +173,7 @@ def undo_batch(session: Session, user_id: int, batch_id: int) -> None:
             session.execute(update(Item).where(Item.id == row["id"], Item.user_id == user_id).values(**values))
     reindex(session, ids)  # notes are searchable
     if "filing" in before:  # categories, facets and rulings
-        taxonomy_service.restore(session, user_id, before)
+        taxonomy_service.restore(session, batch)
     if before.get("list"):  # the pipeline `list` stage: take out what it appended
         session.execute(delete(ListItem).where(ListItem.list_id == before["list"]["id"],
                                                ListItem.item_id.in_(before["list"]["added"])))

@@ -23,6 +23,7 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from functools import cached_property
+from types import SimpleNamespace
 
 from constella import core
 from sqlalchemy import delete, func, select, text, update
@@ -308,18 +309,25 @@ def _insert(session: Session, model, rows: list[dict]) -> None:
         session.execute(insert(model).values(rows[start:start + INSERT_CHUNK]))
 
 
-def held_labels(session: Session, loaded: Loaded, ids: Collection[int]) -> dict[int, core.Assignment]:
-    """What anything but the owner has filed these items under in this run. A row
-    the owner pinned over an earlier label counts as that label again."""
+def held_labels(session: Session, loaded: Loaded, ids: Collection[int], filing: dict | None = None) -> dict[int, core.Assignment]:
+    """What anything but the owner has filed these items under in this run, now or
+    in the `filing` of an undo batch (of which only nodes that still exist count).
+    A row the owner pinned over an earlier label counts as that label again."""
     held = {i: core.Assignment(item_id=str(i)) for i in ids}
     source = lambda row: row.replaced_source if row.source == HUMAN else row.source  # noqa: E731
-    for row in session.scalars(select(ItemCategory).where(ItemCategory.run_id == loaded.run.id, ItemCategory.item_id == func.any(list(ids)))
-                               .execution_options(populate_existing=True)):
+
+    def rows(model, node: str, known: Collection[int]):
+        if filing is None:
+            return session.scalars(select(model).where(model.run_id == loaded.run.id, model.item_id == func.any(list(ids)))
+                                   .execution_options(populate_existing=True))
+        return [SimpleNamespace(**r) for r in filing[model.__tablename__]
+                if r["run_id"] == loaded.run.id and r["item_id"] in held and r[node] in known]
+
+    for row in rows(ItemCategory, "category_id", loaded.category_by_id):
         if source(row):
             held[row.item_id].categories.append(core.CategoryMatch(
                 str(loaded.category_by_id[row.category_id].stable_id), row.role, row.confidence, source(row)))
-    for row in session.scalars(select(ItemFacet).where(ItemFacet.run_id == loaded.run.id, ItemFacet.item_id == func.any(list(ids)))
-                               .execution_options(populate_existing=True)):
+    for row in rows(ItemFacet, "facet_value_id", loaded.value_by_id):
         if source(row):
             value = loaded.value_by_id[row.facet_value_id]
             facet = loaded.facet_of(value)
@@ -337,7 +345,9 @@ def reconcile(session: Session, loaded: Loaded, ids: Collection[int], held: Mapp
 
     `held` is what is filed now (read when not given), `added` new labels from
     an agent or an import, `scored`/`choices`/`hashes` one scoring round
-    (constella's ScoreRun). Without scores the evaluation facts are left alone."""
+    (constella's ScoreRun). Without scores the evaluation facts are left alone.
+    The cut-offs are for this round's scores: a label in `held` was accepted
+    when it was filed, and stays whatever its confidence."""
     ids = list(dict.fromkeys(ids))
     if not ids:
         return {}
@@ -348,8 +358,11 @@ def reconcile(session: Session, loaded: Loaded, ids: Collection[int], held: Mapp
     decisions = [_as_core(d) for d in _decisions(session, run.user_id, ids) if _known(taxonomy, d)]
     result = core.assign(scored or {}, taxonomy, accept=accept, secondary_accept=secondary_accept if scored is not None else 0.0,
                          facet_accept=accept, doubtful_below=DEFAULT_DOUBTFUL_BELOW, human_decisions=decisions,
-                         agent_proposals=[*added, *labels.values()], choice_selections=choices,
-                         classification_hashes=hashes, top_near_misses=TOP_NEAR_MISSES)
+                         agent_proposals=[*added, *(map(_accepted, labels.values()) if scored is not None else labels.values())],
+                         choice_selections=choices, classification_hashes=hashes, top_near_misses=TOP_NEAR_MISSES)
+    if scored is not None:
+        for item_id, a in labels.items():
+            _give_back_confidence(taxonomy, result[str(item_id)], a)
     # What each pinned row stands on: the label it goes back to when the owner unpins it.
     under = {(i, m.category_stable_id): m for i, a in labels.items() for m in a.categories}
     under |= {(i, m.facet_value_stable_id): m for i, a in labels.items() for ms in a.facets.values() for m in ms}
@@ -381,6 +394,20 @@ def reconcile(session: Session, loaded: Loaded, ids: Collection[int], held: Mapp
         _write_evaluations(session, run, {i: a for i, a in found.items() if i not in judged}, ("doubtful_json",))
     session.flush()
     return {i: result[str(i)] for i in ids if str(i) in result}
+
+
+def _accepted(held: core.Assignment) -> core.Assignment:
+    """The scorer's earlier labels without their confidence, which `assign` takes as certain."""
+    return replace(held, categories=[replace(m, confidence=None) if m.source == "classifier" else m for m in held.categories])
+
+
+def _give_back_confidence(taxonomy: core.Taxonomy, found: core.Assignment, held: core.Assignment) -> None:
+    """The other half of `_accepted`: the labels it hid the confidence of get it back, and are doubtful again when it is low."""
+    known = {m.category_stable_id: m.confidence for m in held.categories if m.source == "classifier" and m.confidence is not None}
+    hidden = {m.category_stable_id for m in found.categories if m.source == "classifier" and m.confidence is None} & known.keys()
+    found.categories = [replace(m, confidence=known[m.category_stable_id]) if m.category_stable_id in hidden else m for m in found.categories]
+    found.doubtful_criterion_keys = [*(f"cat:{taxonomy.path_or_slug(m.category_stable_id)}" for m in found.categories
+                                       if m.category_stable_id in hidden and m.confidence < DEFAULT_DOUBTFUL_BELOW), *found.doubtful_criterion_keys]
 
 
 def _resolved(taxonomy: core.Taxonomy, held: core.Assignment) -> core.Assignment:
@@ -555,40 +582,51 @@ def snapshot(session: Session, user_id: int, ids: Collection[int], run_ids: Coll
     `rulings` what the owner ruled: only for an action that changes rulings, so
     that undoing any other leaves them alone."""
     ids = list(dict.fromkeys(ids))
-    row_dict = lambda row, columns: {c: str(v) if isinstance(v := getattr(row, c), uuid.UUID) else v for c in columns}  # noqa: E731
-    before = {"run_id": next(iter(run_ids)), "filing": {"ids": ids, "run_ids": list(run_ids)}}
-    for model, columns in FILING:
-        before["filing"][model.__tablename__] = [row_dict(r, columns) for r in session.scalars(
-            select(model).where(model.run_id == func.any(list(run_ids)), model.item_id == func.any(ids)))]
+    before = {"run_id": next(iter(run_ids)), "filing": {"ids": ids, "run_ids": list(run_ids), **_filing_rows(session, ids, run_ids)}}
     if evaluations:
-        before["filing"]["item_eval_state"] = [row_dict(r, EVAL_COLUMNS) for r in session.scalars(select(ItemEvalState).where(
+        before["filing"]["item_eval_state"] = [_row_dict(r, EVAL_COLUMNS) for r in session.scalars(select(ItemEvalState).where(
             ItemEvalState.run_id == func.any(list(run_ids)), ItemEvalState.item_id == func.any(ids)))]
     if rulings:
         before["filing"]["human_decisions"] = _ruling_rows(session, user_id, ids)
     return before
 
 
+def _row_dict(row, columns: Iterable[str]) -> dict:
+    return {c: str(v) if isinstance(v := getattr(row, c), uuid.UUID) else v for c in columns}
+
+
+def _filing_rows(session: Session, ids: Collection[int], run_ids: Collection[int]) -> dict[str, list[dict]]:
+    return {model.__tablename__: [_row_dict(r, columns) for r in session.scalars(select(model).where(
+        model.run_id == func.any(list(run_ids)), model.item_id == func.any(list(ids))).execution_options(populate_existing=True))]
+            for model, columns in FILING}
+
+
 def _ruling_rows(session: Session, user_id: int, ids: Collection[int]) -> list[dict]:
     """The rulings on these items as an undo batch keeps them, in an order of their own (a step down changes a row in place)."""
-    rows = [{c: str(v) if isinstance(v := getattr(d, c), uuid.UUID) else v for c in DECISION_COLUMNS} for d in _decisions(session, user_id, ids)]
+    rows = [_row_dict(d, DECISION_COLUMNS) for d in _decisions(session, user_id, ids)]
     return sorted(rows, key=lambda r: [str(r[c]) for c in DECISION_COLUMNS])
 
 
 def save_batch(session: Session, user_id: int, before: dict) -> int:
     if "human_decisions" in before.get("filing", {}):  # and how the action left them: see `restore`
-        before["filing"]["rulings_after"] = _ruling_rows(session, user_id, before["filing"]["ids"])
+        filing = before["filing"]
+        filing["rulings_after"] = _ruling_rows(session, user_id, filing["ids"])
+        filing["after"] = _filing_rows(session, filing["ids"], filing["run_ids"])
     batch = UndoBatch(user_id=user_id, before={"items": [], **before})
     session.add(batch)
     session.flush()
     return batch.id
 
 
-def restore(session: Session, user_id: int, before: dict) -> None:
+def restore(session: Session, batch: UndoBatch) -> None:
     """Put a snapshot back. Refused once another run is active: its batches
     describe a library that is no longer shown. What the owner ruled after the
     batch always holds: undoing one of their own rulings is refused when a later
     one is about the same items, and the labels put back by any other undo are
-    filed under the rulings of now."""
+    filed under the rulings of now. Undoing a ruling takes back the ruling and
+    what followed from it, in every run on screen, and nothing that was filed
+    since. A run that was put away since stays as it is."""
+    user_id, before = batch.user_id, batch.before
     lock_tree(session, user_id)
     run = session.get(OrganizationRun, before["run_id"])
     if run is None or run.user_id != user_id or (run.id != active_run_id(session, user_id) and run.status not in TRIAL_STATUSES):
@@ -602,20 +640,52 @@ def restore(session: Session, user_id: int, before: dict) -> None:
             raise TaxonomyError("You ruled on some of these posts again after this change. Undo the later change first.", 409)
         session.execute(delete(HumanDecision).where(HumanDecision.user_id == user_id, HumanDecision.item_id == func.any(ids)))
         _insert(session, HumanDecision, [d for d in filing["human_decisions"] if d["item_id"] in ids])
+        undone = [b["filing"] for b in session.scalars(select(UndoBatch.before).where(
+            UndoBatch.user_id == user_id, UndoBatch.id < batch.id, UndoBatch.undone_at > batch.created_at, UndoBatch.before.has_key("filing")))]
+        for shown in shown_runs(session, user_id):
+            into = load(session, shown)
+            reconcile(session, into, ids, _labels_without_ruling(session, into, ids, filing, undone) if shown.id in filing["run_ids"] else None)
+        return
+    run_ids = [r.id for r in shown_runs(session, user_id) if r.id in filing["run_ids"]]
     for model, key, node in ((ItemCategory, "category_id", Category), (ItemFacet, "facet_value_id", FacetValue)):
-        session.execute(delete(model).where(model.run_id == func.any(filing["run_ids"]), model.item_id == func.any(ids)))
-        rows = [r for r in filing[model.__tablename__] if r["item_id"] in ids]
+        session.execute(delete(model).where(model.run_id == func.any(run_ids), model.item_id == func.any(ids)))
+        rows = [r for r in filing[model.__tablename__] if r["item_id"] in ids and r["run_id"] in run_ids]
         still = set(session.scalars(select(node.id).where(node.user_id == user_id, node.id == func.any([r[key] for r in rows]))))
         _insert(session, model, [r for r in rows if r[key] in still])
     if "item_eval_state" in filing:
-        session.execute(delete(ItemEvalState).where(ItemEvalState.run_id == func.any(filing["run_ids"]), ItemEvalState.item_id == func.any(ids)))
-        _insert(session, ItemEvalState, [r for r in filing["item_eval_state"] if r["item_id"] in ids])
-    if "human_decisions" not in filing:
-        session.flush()
-        ruled = {d.item_id for d in _decisions(session, user_id, ids)}
-        for run_id in filing["run_ids"]:
-            pinned_then = {r["item_id"] for r in (*filing["item_categories"], *filing["item_facets"]) if r["run_id"] == run_id and r["source"] == HUMAN}
-            reconcile(session, load(session, session.get(OrganizationRun, run_id)), sorted((ruled | pinned_then) & set(ids)))
+        session.execute(delete(ItemEvalState).where(ItemEvalState.run_id == func.any(run_ids), ItemEvalState.item_id == func.any(ids)))
+        _insert(session, ItemEvalState, [r for r in filing["item_eval_state"] if r["item_id"] in ids and r["run_id"] in run_ids])
+    session.flush()
+    ruled = {d.item_id for d in _decisions(session, user_id, ids)}
+    for run_id in run_ids:
+        pinned_then = {r["item_id"] for r in (*filing["item_categories"], *filing["item_facets"]) if r["run_id"] == run_id and r["source"] == HUMAN}
+        reconcile(session, load(session, session.get(OrganizationRun, run_id)), sorted((ruled | pinned_then) & set(ids)))
+
+
+def _labels_without_ruling(session: Session, loaded: Loaded, ids: list[int], filing: dict, undone: list[dict]) -> dict[int, core.Assignment]:
+    """The labels of agents, the scorer and imports with one ruling taken back: what
+    is filed now, plus what the ruling took out. A label the ruling left alone gets
+    its old role back. Out stays a label whose own filing was undone after the
+    ruling (`undone`): the snapshot such a batch put back did not have it."""
+    now = held_labels(session, loaded, ids)
+    then, after = held_labels(session, loaded, ids, filing), held_labels(session, loaded, ids, filing["after"])
+    earlier = [held_labels(session, loaded, set(f["ids"]) & set(ids), f) for f in undone if loaded.run.id in f["run_ids"]]
+    for i in ids:
+        had = [labels[i] for labels in earlier if i in labels]
+        old, left = ({m.category_stable_id: m for m in a.categories} for a in (then[i], after[i]))
+        same = {m.category_stable_id for m in now[i].categories if m == left.get(m.category_stable_id)} & old.keys()
+        new = [m for m in now[i].categories if m.category_stable_id not in same]
+        back = [m for s, m in old.items() if s in same or (
+            s not in left and s not in {n.category_stable_id for n in new} and all(s in {m.category_stable_id for m in a.categories} for a in had))]
+        roles = {m.role for m in new} - {"other"}  # one of each at most, and the newer label holds it
+        now[i].categories = [*new, *(replace(m, role="other") if m.role in roles else m for m in back)]
+        for slug, matches in then[i].facets.items():
+            held = now[i].facets.setdefault(slug, [])
+            single = loaded.core.facet(matches[0].facet_stable_id).selection == "single"
+            gone = {m.facet_value_stable_id for m in (*held, *after[i].facets.get(slug, ()))}
+            held += [m for m in matches if m.facet_value_stable_id not in gone and not (single and held)
+                     and all(m.facet_value_stable_id in {v.facet_value_stable_id for v in a.facets.get(slug, ())} for a in had)]
+    return now
 
 
 # --- Changing the tree ------------------------------------------------------------

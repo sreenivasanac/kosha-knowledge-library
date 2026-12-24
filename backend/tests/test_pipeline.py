@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from constella.providers import Answer, JevError, Spend
+from constella.trace import RunTrace
 from constella.trace import writer as trace_writer
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
@@ -450,6 +451,25 @@ def test_score_labels_replaces_only_the_scorers_own_word(session, user, lib, fak
     assert kitchen[lib["robot"][0]].source == "agent" and kitchen[lib["robot"][1]].source == "classifier"
 
 
+@pytest.mark.parametrize("round_", ["targets facets >= 0.9", "targets facets", 'scope "Robots"'])
+def test_a_round_keeps_the_second_categories_it_did_not_ask_about(session, user, lib, fake, filed, round_):
+    """The cut-off for a second category is for this round's answers, not for what an earlier round filed."""
+    surer, pinned = lib["rag"][:2]
+    for item_id, path, role, confidence in ((surer, "AI/RAG", "primary", 0.95), (surer, "Kitchen", "secondary", 0.87), (pinned, "AI/RAG", "primary", 0.82)):
+        into = tree_of(session, user)
+        taxonomy.label(session, into, [(item_id, str(into.find(path).stable_id), role, confidence)], "classifier")
+    session.commit()
+    owner_rules(session, user, "Kitchen", [pinned], role="primary")
+    filing = lambda: sorted((r.item_id, r.category_id, r.role, r.source, r.confidence or 0) for r in session.scalars(  # noqa: E731
+        select(ItemCategory).execution_options(populate_existing=True)))
+    before = filing()
+    assert len(before) == 4
+    q(session, user, f"where id:{surer},{pinned} | score_labels {round_} apply")
+    assert filing() == before
+    noted = {s.item_id: s.doubtful for s in session.scalars(select(ItemEvalState).execution_options(populate_existing=True))}
+    assert noted == {surer: ["cat:Kitchen"], pinned: ["cat:AI/RAG"]}  # still worth a look
+
+
 def test_score_labels_which_one_and_how_well(session, user, lib, fake, filed):
     one = q(session, user, "where from:ada,bob | score_labels kind choice targets categories")
     assert "placed 36 of 36" in one["text"] and "AI/RAG  30" in one["text"] and fake.asked == 36  # one question an item
@@ -642,7 +662,7 @@ def test_roles_facets_unlabel_state_list_and_view(session, user, lib, filed):
 
 
 # --- Organization runs ------------------------------------------------------
-def test_a_trial_leaves_the_library_alone(session, user, lib, client, filed):
+def test_a_trial_leaves_the_library_alone(session, user, lib, client, filed, monkeypatch):
     owner_rules(session, user, "Kitchen", [lib["cook"][0]])
     main = taxonomy.active_run_id(session, user.id)
     run = runs.start(session, user.id, "trial", "label-by-label", budget_usd=1.0)
@@ -667,6 +687,10 @@ def test_a_trial_leaves_the_library_alone(session, user, lib, client, filed):
     # A page read once still shows a step that came right after, though no later step pushes it out.
     q(session, user, "all | count", run_id=run.id, reason="one more look")
     assert "one more look" in client.get(f"/api/runs/{run.id}/trace").text
+    # When writing it goes wrong, whatever the reason, the page of some moments ago is served.
+    with monkeypatch.context() as broken:
+        broken.setattr(RunTrace, "_write_page", lambda self: 1 / 0)
+        assert "one more look" in client.get(f"/api/runs/{run.id}/trace").text
     assert trace_writer.PAGE_EVERY_S > 0  # a library's own setting, for every trace in this process
     # a run's own budget is a hard stop
     run.params = {**run.params, "budget_usd": 0.0361}

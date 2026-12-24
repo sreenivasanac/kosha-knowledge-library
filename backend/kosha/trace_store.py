@@ -66,6 +66,6 @@ def page(run_id: int) -> Path | None:
         if (trace := _open.get(run_id)) is not None:
             try:
                 trace._write_page()  # RunTrace has no public call for this
-            except OSError:  # the page of some seconds ago is still there
+            except Exception:  # the page of some seconds ago is still there
                 log.exception("writing the trace page of run %s", run_id)
     return _page_path(run_id) if exists(run_id) else None

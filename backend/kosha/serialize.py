@@ -23,7 +23,8 @@ from kosha.models import (
     ItemRelation,
     UserActiveRun,
 )
-from kosha.taxonomy_service import described
+from kosha.runs import shared_keys
+from kosha.taxonomy_service import described, get_run, load
 
 ROLE_ORDER = {"primary": 0, "secondary": 1, "other": 2}
 
@@ -95,20 +96,29 @@ class Filing:
                 "near_misses": [{"category_id": by_stable[sid].id, "path": self.path(by_stable[sid]), "score": score}
                                 for sid, score in state.near_misses or [] if sid in by_stable and not out_of & {str(self.categories[int(i)].stable_id) for i in str(by_stable[sid].path).split(".")}]}
         if changes is not None:
-            self._compare(session, user_id, changes, by_stable)
+            self._compare(session, user_id, run_id, changes)
 
     def _decision(self, d: HumanDecision, path: list[str]) -> None:
         self.rows[d.item_id]["human_decisions"].append({"id": d.id, "kind": d.target_kind, "decision": d.decision, "path": path, "role": d.role})
 
-    def _compare(self, session: Session, user_id: int, changes: dict, by_stable: dict[str, Category]) -> None:
+    def _compare(self, session: Session, user_id: int, run_id: int, changes: dict) -> None:
         """Where each item was: the path is that of the other run."""
         before = {changes[i][1] for i in self.rows if i in changes and changes[i][1]}
         old_run = session.scalar(select(Category.run_id).where(Category.id.in_(before)).limit(1)) if before else None
-        old = {c.id: c for c in session.scalars(select(Category).where(Category.user_id == user_id, Category.run_id == old_run))} if before else {}
+        held: dict[int, list[int]] = defaultdict(list)
+        if old_run is not None:
+            old, new = (load(session, get_run(session, user_id, i)) for i in (old_run, run_id))
+            keys = shared_keys(new, old)
+            stays = {keys[i] for i in new.category_by_id}
+            for item_id, category_id in session.execute(select(ItemCategory.item_id, ItemCategory.category_id).where(
+                    ItemCategory.run_id == old_run, ItemCategory.item_id.in_(self.rows)).order_by(ItemCategory.category_id)):
+                held[item_id].append(category_id)
+            names = lambda i: old.names(str(old.category_by_id[i].stable_id))  # noqa: E731
         for item_id, row in self.rows.items():
             status, previous = changes.get(item_id, ("same", None))
-            row["diff"] = {"status": status, "previous": [old[int(i)].name for i in str(old[previous].path).split(".")] if previous else None,
-                           "previous_stays": bool(previous) and str(old[previous].stable_id) in by_stable}
+            has = {keys[c["category_id"]] for c in row["categories"]} if previous else set()
+            row["diff"] = {"status": status, "previous": names(previous) if previous else None, "previous_stays": bool(previous) and keys[previous] in stays,
+                           "lost": [{"path": names(i), "stays": keys[i] in stays} for i in held[item_id] if keys[i] not in has] if previous else []}
 
     def path(self, category: Category) -> list[str]:
         return [self.categories[int(i)].name for i in str(category.path).split(".")]

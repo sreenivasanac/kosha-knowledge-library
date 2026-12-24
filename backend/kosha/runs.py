@@ -141,7 +141,7 @@ def compare(session: Session, user_id: int, run_ids: list[int]) -> str:
 
 
 # --- What differs between two runs --------------------------------------------
-def _shared_keys(new: Loaded, old: Loaded) -> dict[int, str]:
+def shared_keys(new: Loaded, old: Loaded) -> dict[int, str]:
     """A key per category row of either run that says "the same category": the
     stable id, or the path when a run was built without forking."""
     keys = {c.id: sid for side in (new, old) for sid, c in side.categories.items()}
@@ -173,7 +173,7 @@ def diff(session: Session, user_id: int, run_id: int, against_id: int) -> dict[i
     """Every item filed differently: {item id: (what changed, the main category it had)}.
     The main category "moved", was "added" or "removed"; or it is the same and
     the item gained or lost another one ("second")."""
-    keys = _shared_keys(load(session, get_run(session, user_id, run_id)), load(session, get_run(session, user_id, against_id)))
+    keys = shared_keys(load(session, get_run(session, user_id, run_id)), load(session, get_run(session, user_id, against_id)))
     new, old = _filed(session, user_id, run_id), _filed(session, user_id, against_id)
     main, main_before = _main_of(new), _main_of(old)
     changed = {}
@@ -194,7 +194,7 @@ def arrivals(session: Session, user_id: int, new: Loaded, old: Loaded) -> dict[i
     """{category id of the new run: the items it holds, itself or inside it, in a
     category they did not have before}. A post that only went deeper into a
     branch arrived in it too: it is what a verdict on the branch is about."""
-    keys = _shared_keys(new, old)
+    keys = shared_keys(new, old)
     had = {item_id: {keys[c] for c in held} for item_id, held in _filed(session, user_id, old.run.id).items()}
     found: dict[int, set[int]] = {c.id: set() for c in new.categories.values()}
     for item_id, held in _filed(session, user_id, new.run.id).items():
@@ -212,12 +212,20 @@ def arrived_in(session: Session, user_id: int, run_id: int, against_id: int, cat
     return arrivals(session, user_id, new, old)[category_id]
 
 
+def no_arrival(session: Session, user_id: int, run_id: int, against_id: int) -> set[int]:
+    """The items still filed that changed without arriving in any category: they
+    lost a second one, or another of theirs became the main one."""
+    new, old = load(session, get_run(session, user_id, run_id)), load(session, get_run(session, user_id, against_id))
+    changed = {i for i, (what, _) in diff(session, user_id, run_id, against_id).items() if what != "removed"}
+    return changed.difference(*arrivals(session, user_id, new, old).values())
+
+
 def gains_and_losses(session: Session, user_id: int, run_id: int, against_id: int) -> tuple[dict[int, int], dict[int, int], set[int]]:
     """Per category of the run, its whole branch counted: how many items arrived
     (see `arrivals`), how many left something inside it, and the categories that
     are new. A post that changed places inside the branch is in both numbers."""
     new, old = load(session, get_run(session, user_id, run_id)), load(session, get_run(session, user_id, against_id))
-    keys = _shared_keys(new, old)
+    keys = shared_keys(new, old)
     gained = {c: len(items) for c, items in arrivals(session, user_id, new, old).items()}
     left = {keys[c]: len(items) for c, items in arrivals(session, user_id, old, new).items()}
     return gained, {c.id: left.get(keys[c.id], 0) for c in new.categories.values()}, {c.id for c in new.categories.values() if keys[c.id] not in left}
@@ -245,11 +253,12 @@ def review(session: Session, user_id: int, run: OrganizationRun, category_id: in
     exceptions = {} if verdict != "approved" else exceptions or {}
     if set(exceptions) - inside.keys():
         raise TaxonomyError("Some of these posts are no longer in this category. Reload and look again.", 409)
-    keys = _shared_keys(loaded, active)
+    keys = shared_keys(loaded, active)
     had = _in_branch(session, active.run.id, list(active.category_by_id))
     arrived = {i: new for i, held in inside.items() if (new := [s for s in held if keys[loaded.categories[s].id] not in had.get(i, ())])}
     moving = exceptions if verdict == "approved" else dict.fromkeys(arrived, to) if verdict == "rejected" else {}
-    out_of = {i: arrived.get(i, inside[i]) if verdict == "rejected" or where == "previous" else inside[i] for i, where in moving.items()}
+    # Only an exception can take out what the library has there as well, and only when it is sent out of every category.
+    out_of = {i: inside[i] if verdict == "approved" and where == "uncategorized" else arrived.get(i, []) for i, where in moving.items()}
     marks = (run.params or {}).get("review", {})
     before = {**snapshot(session, user_id, list(moving), [run.id, active.run.id], rulings=verdict == "approved" and bool(moving)), "review": marks}
     # Where each item goes back to: its main category in the library, when this run has it and that is not where it is now.
@@ -271,7 +280,7 @@ def review(session: Session, user_id: int, run: OrganizationRun, category_id: in
     run.params = {**(run.params or {}), "review": {**{k: v for k, v in marks.items() if k not in branch}, **(dict.fromkeys(branch, verdict) if verdict else {})}}
     batch = save_batch(session, user_id, before)
     session.commit()
-    return {"undo_batch_id": batch, "moved_back": len(home), "uncategorized": len(moving) - len(home)}
+    return {"undo_batch_id": batch, "moved_back": len(home), "uncategorized": sum(1 for i, held in out_of.items() if held and i not in home)}
 
 
 def _in_branch(session: Session, run_id: int, category_ids: list[int]) -> dict[int, list[str]]:
