@@ -10,13 +10,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from kosha import auth, storage
-from kosha.api import storage_admin
 from kosha.app import app
 from kosha.config import CSRF_HEADER, CSRF_HEADER_VALUE
 from kosha.models import Item, ItemMedia
-from tests.routes_fix import ensure_routes
-
-ensure_routes(storage_admin.router)
 
 LOGIN = {"email": "admin@example.test", "password": "test-password"}
 S3_ENDPOINT = os.environ.get("KOSHA_TEST_S3_ENDPOINT")

@@ -8,11 +8,8 @@ from sqlalchemy import select
 
 from kosha import add_item, importers
 from kosha import taxonomy_service as taxonomy
-from kosha.api import portability
 from kosha.models import Category, Collection, Item, ItemCategory, ItemCollection, ItemMedia
-from tests.routes_fix import ensure_routes
 
-ensure_routes(portability.router)
 FIXTURES = Path(__file__).parent / "fixtures"
 
 

@@ -1,3 +1,5 @@
+import warnings
+
 from fastapi.testclient import TestClient
 
 from kosha.app import app
@@ -23,6 +25,14 @@ def test_auth(user):
     assert anonymous.post("/api/auth/logout").status_code == 204
     assert anonymous.get("/api/auth/me").status_code == 401
     assert anonymous.get("/api/openapi.json").status_code == 200
+
+
+def test_operation_ids_are_unique():
+    """A router mounted twice shows here: FastAPI only warns, and a generated client loses one of the two."""
+    app.openapi_schema = None
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        app.openapi()
 
 
 def test_pagination_is_stable(client):
