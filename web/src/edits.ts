@@ -1,14 +1,5 @@
 /** Small decisions behind edits, kept free of React and the network so they can be tested. */
 
-type Role = 'primary' | 'secondary' | 'other';
-
-/**
- * The role a `1` / `2` press gives a tag across the targeted items. Pressing the key again turns the
- * role back to "other", but only when every target already has it: a mixed selection is first made uniform.
- * `roles` are the tag's roles on the targets that carry it; `targets` is how many items are targeted.
- */
-export const nextRole = (roles: Role[], targets: number, wanted: 'primary' | 'secondary'): Role => (roles.length >= targets && roles.every((r) => r === wanted) ? 'other' : wanted);
-
 /**
  * Saves a text field on blur. Each save is compared with the last value sent (not with what the server
  * last returned), and saves go out one after another, so an edit made while an earlier save is still

@@ -1,14 +1,15 @@
-/** Command palette (Cmd+K): Ask, Go to, Tags, Actions; slash commands when the input starts with "/". */
+/** Command palette (Cmd+K): Ask, Go to, Categories, Actions; slash commands when the input starts with "/". */
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Command as CommandMenu, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from '@/components/ui/command';
-import { runAction, tagByPath } from './actions';
-import { api, flattenTags, getCapabilities, queryClient, tagsQuery, useLists, useSavedViews } from './api';
+import { fileUnder, runAction } from './actions';
+import { api, getCapabilities, queryClient, useLists, useSavedViews } from './api';
 import { SORTS, VIEWS, X_API_SYNC_SOURCE, type View } from './constants';
 import { ACTIONS } from './keymap';
 import { currentSearch, getRouter, goQuery, goTo, isLibraryPath, setSearch } from './nav';
 import { quoteValue } from './query';
 import { closeOverlay, openOverlay, toast, toastError } from './store';
+import { categoryToken, flattenCategories, showPath, taxonomyQuery } from './taxonomy';
 import { Keys, Modal, useBindings } from './ui';
 
 /** One row of the palette (the shadcn component is imported as `CommandMenu`). */
@@ -36,8 +37,7 @@ export async function startSync() {
 }
 
 const SLASH: { name: string; arg?: string; help: string; run: (arg: string) => void }[] = [
-  { name: '/tag', arg: 'path', help: 'Add a tag to the focused item or the selection', run: (arg) => (arg ? void tagByPath(arg) : runAction('item.tag')) },
-  { name: '/untag', arg: 'path', help: 'Remove a tag', run: (arg) => (arg ? void tagByPath(arg, true) : runAction('item.untag')) },
+  { name: '/file', arg: 'path', help: 'File the focused item or the selection under a category', run: (arg) => (arg ? void fileUnder(arg) : runAction('item.tag')) },
   { name: '/archive', help: 'Move the focused item or the selection to Archive', run: () => runAction('item.archive') },
   { name: '/view', arg: VIEWS.join(' | '), help: 'Change the layout', run: (arg) => (VIEWS.includes(arg as View) ? setSearch({ view: arg as View }) : toast(`Use /view ${VIEWS.join(', ')}`, { error: true })) },
   { name: '/sort', arg: SORTS.slice(1).map((s) => s.value).join(' | '), help: 'Change the order', run: (arg) => (arg ? setSearch({ sort: arg, page: undefined }) : toast('Use /sort posted, for example', { error: true })) },
@@ -46,10 +46,9 @@ const SLASH: { name: string; arg?: string; help: string; run: (arg: string) => v
   { name: '/sync', help: 'Fetch new bookmarks from the X API', run: () => void startSync() },
 ];
 
-export function Palette({ scope, initial = '' }: { scope?: 'tags' | 'lists'; initial?: string }) {
+export function Palette({ scope, initial = '' }: { scope?: 'categories' | 'lists'; initial?: string }) {
   const [text, setText] = useState(initial);
-  // Proposed tags can be jumped to as well (a fresh library has nothing else); they say what they are.
-  const tags = flattenTags(useQuery(tagsQuery).data ?? []).filter((t) => t.node.status !== 'rejected');
+  const categories = flattenCategories(useQuery(taxonomyQuery()).data?.categories ?? []);
   const views = useSavedViews();
   const lists = useLists();
   const bindings = useBindings();
@@ -77,14 +76,14 @@ export function Palette({ scope, initial = '' }: { scope?: 'tags' | 'lists'; ini
       run: () => c.run(arg),
     }));
   } else {
-    const tagCommands: Command[] = tags.filter((t) => hit(t.path)).map((t) => ({ section: 'Tags', label: `#${t.path}`, detail: t.node.status === 'proposed' ? 'Proposed tag' : undefined, count: t.node.count, run: () => goQuery(`#${quoteValue(t.path)}`) }));
+    const categoryCommands: Command[] = categories.filter((c) => hit(c.path.join(' '))).map((c) => ({ section: 'Categories', label: showPath(c.path), count: c.node.count, run: () => goQuery(categoryToken(c.path)) }));
     const listCommands: Command[] = lists.filter((l) => hit(l.name)).map((l) => ({ section: 'Lists', label: l.name, count: l.count, run: () => goQuery(`list:${quoteValue(l.name)}`) }));
-    if (scope === 'tags') commands = tagCommands;
+    if (scope === 'categories') commands = categoryCommands;
     else if (scope === 'lists') commands = listCommands;
     else {
       const go: Command[] = [
         ...ACTIONS.filter((a) => a.area === 'Go to' && a.id !== 'go.tag' && a.id !== 'go.list').map((a) => ({ section: 'Go to', label: a.label, keys: bindings[a.id], run: () => runAction(a.id) })),
-        { section: 'Go to', label: 'Tag management', run: () => goTo('/tags') },
+        { section: 'Go to', label: 'Categories and facets', run: () => goTo('/taxonomy') },
         { section: 'Go to', label: 'Settings', run: () => goTo('/settings') },
         ...views.map((v) => ({ section: 'Go to', label: v.name, detail: 'Saved view', run: () => void getRouter().navigate({ to: '/', search: { q: v.query || undefined, ...(v.params ?? {}) } }) })),
       ].filter((c) => hit(c.label));
@@ -92,7 +91,7 @@ export function Palette({ scope, initial = '' }: { scope?: 'tags' | 'lists'; ini
         ...(text.trim() ? [{ section: 'Ask', label: text.trim(), detail: 'Answer this from your library, with the items it used', run: () => void getRouter().navigate({ to: '/ask', search: { q: text.trim() } }) },
               { section: 'Search', label: text.trim(), detail: 'Search the library for these words', run: () => goQuery(text.trim()) }] : []),
         ...go,
-        ...tagCommands.slice(0, text.trim() ? 8 : 5),
+        ...categoryCommands.slice(0, text.trim() ? 8 : 5),
         ...listCommands.slice(0, 5),
         ...ACTIONS.filter((a) => a.area !== 'Go to' && hit(a.label)).map((a) => ({ section: 'Actions', label: a.label, keys: bindings[a.id], run: () => runAction(a.id) })),
         ...exports.filter((c) => hit(c.label)),
@@ -109,7 +108,7 @@ export function Palette({ scope, initial = '' }: { scope?: 'tags' | 'lists'; ini
 
   // The sections in the order their first command appears; each command keeps its place in `commands` as its value.
   const sections = [...new Set(commands.map((c) => c.section))];
-  const label = scope === 'tags' ? 'Jump to a tag' : scope === 'lists' ? 'Jump to a list' : 'Ask, jump or run a command';
+  const label = scope === 'categories' ? 'Jump to a category' : scope === 'lists' ? 'Jump to a list' : 'Ask, jump or run a command';
   return (
     <Modal label="Command palette">
       {/* The list is already narrowed above (words in any order, slash commands), so cmdk's own filter is off.
@@ -119,12 +118,12 @@ export function Palette({ scope, initial = '' }: { scope?: 'tags' | 'lists'; ini
           data-autofocus
           autoComplete="off"
           aria-label={label}
-          placeholder={scope === 'tags' ? 'Jump to a tag…' : scope === 'lists' ? 'Jump to a list…' : 'Ask, go to a view or tag, run an action, or type / for commands'}
+          placeholder={scope === 'categories' ? 'Jump to a category…' : scope === 'lists' ? 'Jump to a list…' : 'Ask, go to a view or category, run an action, or type / for commands'}
           value={text}
           onValueChange={setText}
         />
         <CommandList aria-label="Results">
-          <CommandEmpty>{scope === 'lists' ? 'No lists yet.' : scope === 'tags' ? 'No tag matches.' : 'Nothing matches.'}</CommandEmpty>
+          <CommandEmpty>{scope === 'lists' ? 'No lists yet.' : scope === 'categories' ? 'No category matches.' : 'Nothing matches.'}</CommandEmpty>
           {sections.map((section) => (
             <CommandGroup key={section} heading={section}>
               {commands.map((c, i) =>

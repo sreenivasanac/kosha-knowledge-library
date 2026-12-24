@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { applySuggestion, chipsOf, hasToken, quoteValue, removeToken, toggleToken, tokenize } from './query';
 
 describe('search-bar tokeniser', () => {
-  it('splits words, qualifiers and tags', () => {
-    const tokens = tokenize('rag from:karpathy #ai/agents is:unread');
-    expect(tokens.map((t) => t.kind)).toEqual(['text', 'qualifier', 'tag', 'qualifier']);
+  it('splits words and qualifiers', () => {
+    const tokens = tokenize('rag from:karpathy category:ai/agents is:unread');
+    expect(tokens.map((t) => t.kind)).toEqual(['text', 'qualifier', 'qualifier', 'qualifier']);
     expect(tokens[1]).toMatchObject({ key: 'from', value: 'karpathy', start: 4, end: 17 });
-    expect(tokens[2]).toMatchObject({ key: '#', value: 'ai/agents' });
+    expect(tokens[2]).toMatchObject({ key: 'category', value: 'ai/agents' });
+    expect(tokenize('=category:ai')[0]).toMatchObject({ key: '=category', value: 'ai' }); // that category alone
+    expect(tokenize('#ai')[0].kind).toBe('text'); // a hashtag is a word to search for
   });
 
   it('keeps quoted phrases and quoted values whole', () => {
@@ -17,8 +19,8 @@ describe('search-bar tokeniser', () => {
   });
 
   it('handles negation, operators, parentheses, comparisons and regex', () => {
-    const tokens = tokenize('(-#spam OR -from:bot) likes:>1000 posted:2026-03..2026-05 /re g+/');
-    expect(tokens.map((t) => t.kind)).toEqual(['operator', 'tag', 'operator', 'qualifier', 'operator', 'qualifier', 'qualifier', 'text']);
+    const tokens = tokenize('(-category:spam OR -from:bot) likes:>1000 posted:2026-03..2026-05 /re g+/');
+    expect(tokens.map((t) => t.kind)).toEqual(['operator', 'qualifier', 'operator', 'qualifier', 'operator', 'qualifier', 'qualifier', 'text']);
     expect(tokens[1]).toMatchObject({ negated: true, value: 'spam' });
     expect(tokens[3]).toMatchObject({ negated: true, key: 'from', value: 'bot' });
     expect(tokens[5]).toMatchObject({ key: 'likes', value: '>1000' });
@@ -32,23 +34,24 @@ describe('search-bar tokeniser', () => {
   });
 
   it('lists chips and removes one by position', () => {
-    const q = 'rag from:a  #x is:starred';
+    const q = 'rag from:a  category:x is:starred';
     const chips = chipsOf(q);
-    expect(chips.map((c) => c.raw)).toEqual(['from:a', '#x', 'is:starred']);
+    expect(chips.map((c) => c.raw)).toEqual(['from:a', 'category:x', 'is:starred']);
     expect(removeToken(q, chips[1])).toBe('rag from:a is:starred');
-    expect(removeToken('#x', chipsOf('#x')[0])).toBe('');
+    expect(removeToken('is:read', chipsOf('is:read')[0])).toBe('');
   });
 
   it('toggles a token on and off', () => {
     expect(toggleToken('rag', 'from:a')).toBe('rag from:a');
     expect(toggleToken('rag from:a', 'FROM:A')).toBe('rag');
-    expect(toggleToken('', 'is:untagged')).toBe('is:untagged');
-    expect(hasToken('a is:untagged', 'is:untagged')).toBe(true);
-    expect(hasToken('a is:untaggedx', 'is:untagged')).toBe(false);
+    expect(toggleToken('', 'is:unread')).toBe('is:unread');
+    expect(hasToken('a is:unread', 'is:unread')).toBe(true);
+    expect(hasToken('a is:unreadx', 'is:unread')).toBe(false);
   });
 
   it('quotes values with spaces and applies a suggestion at the caret', () => {
     expect(quoteValue('Coding with AI')).toBe('"Coding with AI"');
+    expect(quoteValue('Food, drink')).toBe('"Food, drink"'); // a bare comma starts a second value
     expect(quoteValue('github.com')).toBe('github.com');
     expect(applySuggestion('rag fr', [4, 6], 'from:')).toEqual({ text: 'rag from:', caret: 9 });
     expect(applySuggestion('rag from:ka more', [4, 11], 'from:karpathy')).toEqual({ text: 'rag from:karpathy more', caret: 17 });

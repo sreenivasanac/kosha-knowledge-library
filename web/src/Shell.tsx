@@ -6,29 +6,31 @@ import { Kbd } from '@/components/ui/kbd';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
-import { Archive, ChevronRight, CircleDot, HelpCircle, Inbox, LogOut, MessageCircleQuestion, PanelLeftClose, PanelLeftOpen, Pencil, RefreshCw, Search, Settings, Sparkles, Star, Tags, Terminal, X } from 'lucide-react';
+import { Archive, ChevronRight, CircleDot, HelpCircle, Inbox, LogOut, MessageCircleQuestion, PanelLeftClose, PanelLeftOpen, Pencil, RefreshCw, Search, Settings, Sparkles, Star, FolderMinus, ListTodo, Terminal, X } from 'lucide-react';
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { runAction } from './actions';
-import { api, collectionsQuery, facetsQuery, flattenTags, invalidateLibrary, meQuery, setMe, statsQuery, tagsQuery, useCapabilities, useIsDemo, useLists, useSavedViews, type TagNode } from './api';
+import { api, collectionsQuery, facetsQuery, invalidateLibrary, meQuery, setMe, statsQuery, useCapabilities, useIsDemo, useLists, useSavedViews } from './api';
 import { APP_NAME, DEMO_BANNER, REPO_URL, SYNC_POLL_MS, X_API_SYNC_SOURCE } from './constants';
 import { ago, fullDate } from './format';
 import { Drawer } from './Drawer';
 import { KeyboardLayer } from './KeyboardLayer';
 import { goQuery, hasDrawer, setSearch, validateLibrarySearch } from './nav';
 import { Overlays, Toasts } from './Overlays';
-import { quoteValue } from './query';
+import { FacetChips } from './FacetFilter';
+import { hasToken, quoteValue } from './query';
+import { categoryToken, flattenCategories, runsQuery, showPath, STATE_TOKENS, taxonomyQuery, type CategoryNode } from './taxonomy';
 import { openOverlay, setSidebarOpen, setState, toast, toastError, useStore } from './store';
 import { Hint, useHint } from './ui';
 
 /** One sidebar row: label on the left, count on the right, highlighted when it is the current view. */
-function Row({ label, count, active, onClick, icon, title, depth = 0, children }: { label: string; count?: number | null; active?: boolean; onClick: () => void; icon?: ReactNode; title?: string; depth?: number; children?: ReactNode }) {
+function Row({ label, count, needsYou, active, onClick, icon, title, depth = 0, children }: { label: string; count?: number | null; needsYou?: boolean; active?: boolean; onClick: () => void; icon?: ReactNode; title?: string; depth?: number; children?: ReactNode }) {
   return (
-    <div className={`group/row flex items-center rounded-md ${active ? 'bg-accent font-semibold text-primary' : 'text-ink-2 hover:bg-sunken hover:text-ink'}`} style={{ paddingLeft: depth * 14 }}>
+    <div className={`group/row flex items-center rounded-md ${active ? 'bg-accent text-primary' : 'text-ink-2 hover:bg-sunken hover:text-ink'}`} style={{ paddingLeft: depth * 14 }}>
       {children}
-      <button onClick={onClick} title={title} aria-current={active ? 'page' : undefined} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left text-sm">
+      <button onClick={onClick} title={title} aria-current={active ? 'page' : undefined} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left text-sm max-lg:min-h-11">
         {icon}
         <span className="min-w-0 flex-1 truncate">{label}</span>
-        {count != null && <span className="shrink-0 text-xs tabular-nums text-ink-3">{count.toLocaleString()}</span>}
+        {count != null && (needsYou && count > 0 ? <span className="shrink-0 rounded-full bg-primary px-1.5 text-xs font-medium tabular-nums text-surface" aria-label={`${count} need you`}>{count.toLocaleString()}</span> : <span className={`shrink-0 text-xs tabular-nums ${active ? '' : 'text-ink-3'}`}>{count.toLocaleString()}</span>)}
       </button>
     </div>
   );
@@ -48,58 +50,63 @@ function Section({ title, children, action, defaultOpen = true }: { title: strin
   );
 }
 
-function TagTree({ q }: { q: string }) {
-  const tags = useQuery(tagsQuery);
+function CategoryTree({ q }: { q: string }) {
+  const taxonomy = useQuery(taxonomyQuery());
   const navigate = useNavigate();
   const [filter, setFilter] = useState('');
   const [closed, setClosed] = useState<Set<number>>(new Set());
-  const pick = (nodes: TagNode[], keep: (n: TagNode) => boolean): TagNode[] => nodes.filter(keep).map((n) => ({ ...n, children: pick(n.children, keep) }));
-  const approved = pick(tags.data ?? [], (n) => n.status !== 'proposed' && n.status !== 'rejected');
-  // Nothing approved yet: the proposed tree stands in (marked as such), so a freshly organised library can be browsed before the review.
-  const proposedOnly = approved.length === 0;
-  const tree = proposedOnly ? pick(tags.data ?? [], (n) => n.status !== 'rejected') : approved;
-  const token = (path: string) => `#${quoteValue(path)}`;
+  const tree = taxonomy.data?.categories ?? [];
+  const all = flattenCategories(tree);
+  const dot = (n: CategoryNode) => <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: n.color ?? 'var(--ink-3)' }} />;
 
-  const node = (n: TagNode, path: string, depth: number): ReactNode => {
+  const node = (n: CategoryNode, path: string[], depth: number): ReactNode => {
     const open = !closed.has(n.id);
     return (
       <div key={n.id}>
-        <Row label={n.name} count={n.count} depth={depth} active={q === token(path)} onClick={() => goQuery(token(path))} title={n.description ?? path} icon={<span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: n.color ?? 'var(--ink-3)' }} />}>
+        <Row label={n.name} count={n.count} depth={depth} active={hasToken(q, categoryToken(path))} onClick={() => goQuery(categoryToken(path))} title={`${showPath(path)}\n${n.description}`} icon={dot(n)}>
           {n.children.length > 0 ? (
-            <button aria-label={`${open ? 'Collapse' : 'Expand'} ${n.name}`} aria-expanded={open} className="ml-1 grid h-5 w-4 shrink-0 place-items-center text-ink-3" onClick={() => setClosed((c) => (c.has(n.id) ? new Set([...c].filter((id) => id !== n.id)) : new Set([...c, n.id])))}>
+            <button aria-label={`${open ? 'Collapse' : 'Expand'} ${n.name}`} aria-expanded={open} className="ml-1 grid h-5 w-4 shrink-0 place-items-center text-ink-3 max-lg:h-11 max-lg:w-8" onClick={() => setClosed((c) => (c.has(n.id) ? new Set([...c].filter((id) => id !== n.id)) : new Set([...c, n.id])))}>
               <ChevronRight size={12} className={open ? 'rotate-90' : ''} />
             </button>
           ) : (
-            <span className="ml-1 w-4 shrink-0" />
+            <span className="ml-1 w-4 shrink-0 max-lg:w-8" />
           )}
         </Row>
-        {open && n.children.map((c) => node(c, `${path}/${c.name}`, depth + 1))}
+        {open && n.children.map((c) => node(c, [...path, c.name], depth + 1))}
       </div>
     );
   };
-  const matches = filter ? flattenTags(tree).filter((t) => t.path.toLowerCase().includes(filter.toLowerCase())) : [];
+  const matches = filter ? all.filter((c) => showPath(c.path).toLowerCase().includes(filter.toLowerCase())) : [];
 
   return (
     <Section
-      title="Tags"
+      title="Categories"
       action={
-        <button className="rounded px-1 text-xs font-medium text-primary hover:underline" onClick={(e) => (e.preventDefault(), void navigate({ to: '/tags' }))}>
+        <button className="rounded px-1 text-xs font-medium text-primary hover:underline max-lg:min-h-11 max-lg:px-3" onClick={(e) => (e.preventDefault(), void navigate({ to: '/taxonomy' }))}>
           Manage
         </button>
       }
     >
-      {tags.isPending ? (
-        <Skeleton className="mx-2 h-16" />
-      ) : tree.length === 0 ? (
-        <p className="px-2 py-1 text-sm text-ink-3">
-          No tags yet. Press <Kbd>t</Kbd> on an item to add one.
-        </p>
-      ) : (
-        <div className={proposedOnly ? 'italic' : ''}>
-          {proposedOnly && <p className="px-2 pb-1 text-xs not-italic text-ink-3">Proposed tags, not approved yet. Review them above.</p>}
-          {flattenTags(tree).length > 8 && <Input aria-label="Filter tags" placeholder="Filter tags" value={filter} onChange={(e) => setFilter(e.target.value)} className="mx-2 mb-1 h-7 w-[calc(100%-1rem)]" />}
-          {filter ? matches.length ? matches.map((t) => <Row key={t.id} label={t.path} count={t.node.count} active={q === token(t.path)} onClick={() => goQuery(token(t.path))} />) : <p className="px-2 text-sm text-ink-3">No tag matches.</p> : tree.map((n) => node(n, n.name, 0))}
+      {taxonomy.isPending ? (
+        <div className="space-y-1 px-2" aria-busy="true" aria-label="Loading categories">
+          {[80, 60, 68, 52, 74, 58].map((w, i) => (
+            <Skeleton key={i} className="h-6" style={{ width: `${w}%`, marginLeft: i % 3 ? 14 : 0 }} />
+          ))}
         </div>
+      ) : taxonomy.error ? (
+        <p className="px-2 py-1 text-sm text-danger">
+          The categories did not load.{' '}
+          <button className="font-medium underline" onClick={() => void taxonomy.refetch()}>
+            Try again
+          </button>
+        </p>
+      ) : tree.length === 0 ? (
+        <p className="px-2 py-1 text-sm text-ink-2">No categories yet. Make the first with Manage, or ask your agent to organize the library.</p>
+      ) : (
+        <>
+          {all.length > 8 && <Input aria-label="Filter categories" placeholder="Filter categories" value={filter} onChange={(e) => setFilter(e.target.value)} className="mx-2 mb-1 h-7 w-[calc(100%-1rem)] max-lg:h-11" />}
+          {filter ? matches.length ? matches.map((c) => <Row key={c.id} label={showPath(c.path)} count={c.node.count} icon={dot(c.node)} active={hasToken(q, categoryToken(c.path))} onClick={() => goQuery(categoryToken(c.path))} />) : <p className="px-2 text-sm text-ink-3">No category matches.</p> : tree.map((n) => node(n, [n.name], 0))}
+        </>
       )}
     </Section>
   );
@@ -145,7 +152,8 @@ function Sidebar({ rail }: { rail: boolean }) {
   const stats = useQuery(statsQuery).data ?? {};
   const facets = useQuery(facetsQuery).data;
   const collections = useQuery(collectionsQuery).data ?? [];
-  const allTags = useQuery(tagsQuery).data;
+  const taxonomy = useQuery(taxonomyQuery()).data;
+  const runs = useQuery(runsQuery).data;
   const caps = useCapabilities();
   const views = useSavedViews();
   const lists = useLists();
@@ -155,19 +163,20 @@ function Sidebar({ rail }: { rail: boolean }) {
   const n = (key: string) => (typeof stats[key] === 'number' ? (stats[key] as number) : null);
   const go = (to: string) => () => void navigate({ to });
 
-  const main: { label: string; icon: ReactNode; count: number | null; active: boolean; action: string }[] = [
+  const main: { label: string; icon: ReactNode; count: number | null; active: boolean; action: string; needsYou?: boolean }[] = [
     { label: 'All', icon: <Inbox size={15} />, count: n('items'), active: q === '', action: 'go.all' },
     { label: 'Unread', icon: <CircleDot size={15} />, count: n('unread'), active: q === 'is:unread', action: 'go.unread' },
     { label: 'Starred', icon: <Star size={15} />, count: n('starred'), active: q === 'is:starred', action: 'go.starred' },
-    { label: 'Untagged', icon: <Tags size={15} />, count: n('untagged'), active: q === 'is:untagged', action: 'go.untagged' },
-    { label: 'Proposed tags', icon: <Sparkles size={15} />, count: allTags ? flattenTags(allTags).filter((t) => t.node.status === 'proposed').length : null, active: location.pathname === '/proposed', action: 'go.proposed' },
+    { label: 'Uncategorized', icon: <FolderMinus size={15} />, count: taxonomy?.uncategorized_count ?? null, active: !!q && STATE_TOKENS.some((t) => hasToken(q, t)), action: 'go.untagged' },
+    { label: 'Organize', icon: <ListTodo size={15} />, count: taxonomy?.open_questions_count ?? null, active: location.pathname === '/organize', action: 'go.organize', needsYou: true },
+    { label: 'Proposed', icon: <Sparkles size={15} />, count: runs ? runs.filter((r) => r.status === 'trial').length : null, active: location.pathname === '/proposed', action: 'go.proposed' },
     { label: 'Archive', icon: <Archive size={15} />, count: n('archived'), active: location.pathname === '/archive', action: 'go.archive' },
     { label: 'Ask', icon: <MessageCircleQuestion size={15} />, count: null, active: location.pathname === '/ask', action: 'go.ask' },
     { label: 'Pipeline console', icon: <Terminal size={15} />, count: null, active: location.pathname === '/console', action: 'go.console' },
   ];
 
-  // A counted view with nothing in it is left out (it comes back when it has items or is the one open). All and Untagged always show.
-  const shown = (m: (typeof main)[number]) => m.count !== 0 || m.active || m.label === 'All' || m.label === 'Untagged';
+  // A counted view with nothing in it is left out (it comes back when it has items or is the one open). All, Uncategorized and Organize always show.
+  const shown = (m: (typeof main)[number]) => m.count !== 0 || m.active || m.label === 'All' || m.action === 'go.untagged' || m.action === 'go.organize';
 
   async function signOut() {
     try {
@@ -223,10 +232,15 @@ function Sidebar({ rail }: { rail: boolean }) {
         </button>
         <div className="space-y-px">
           {main.filter(shown).map((m) => (
-            <Row key={m.label} label={m.label} icon={m.icon} count={m.count} active={m.active} title={hint(m.label, m.action)} onClick={() => runAction(m.action)} />
+            <Row key={m.label} label={m.label} icon={m.icon} count={m.needsYou && !m.count ? null : m.count} needsYou={m.needsYou} active={m.active} title={hint(m.label, m.action)} onClick={() => runAction(m.action)} />
           ))}
         </div>
-        <TagTree q={q ?? ''} />
+        <CategoryTree q={q ?? ''} />
+        {!!taxonomy?.facets.length && (
+          <Section title="Facets">
+            <FacetChips q={q ?? ''} />
+          </Section>
+        )}
         <Section title="Saved views">
           {views.length === 0 && <p className="px-2 py-1 text-sm text-ink-3">Save a search to keep it here.</p>}
           {views.map((v) => (
@@ -314,8 +328,8 @@ function Sidebar({ rail }: { rail: boolean }) {
   );
 }
 
-/** Tailwind's `lg`: from here up the sidebar is a fixed column; below it is a drawer. */
-const DESKTOP = window.matchMedia('(min-width: 64rem)');
+/** Tailwind's `lg` (set in index.css; change both together): from here up the sidebar is a fixed column; below it is a drawer. */
+const DESKTOP = window.matchMedia('(width >= 60em)');
 
 export function Shell() {
   const sidebarOpen = useStore((s) => s.sidebarOpen);

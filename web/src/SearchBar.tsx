@@ -144,7 +144,7 @@ export function SearchBar({ q, mode, error, leftover }: { q: string; mode: Mode;
             aria-invalid={!!syntaxError}
             aria-label="Search your library"
             title={hint('Search', 'search.focus')}
-            placeholder="Search, or filter with from: #tag is:unread has:video …"
+            placeholder="Search, or filter with from: category: is:unread has:video …"
             autoComplete="off"
             spellCheck={false}
             value={text}

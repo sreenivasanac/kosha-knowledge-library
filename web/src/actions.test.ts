@@ -6,7 +6,7 @@ vi.mock('./api', () => {
       super(message);
     }
   }
-  return { api: vi.fn(), ApiError, invalidateLibrary: vi.fn(), queryClient: {}, tagsQuery: {}, fetchItems: vi.fn(), flattenTags: vi.fn(), listOfQuery: vi.fn() };
+  return { api: vi.fn(), ApiError, invalidateLibrary: vi.fn(), queryClient: {}, fetchItems: vi.fn(), listOfQuery: vi.fn() };
 });
 vi.mock('./nav', () => ({ currentSearch: () => ({}), hasDrawer: () => false }));
 

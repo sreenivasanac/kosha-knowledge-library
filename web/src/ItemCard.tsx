@@ -1,14 +1,14 @@
 /** One saved item as a list card, a grid card or a compact row, and the parts the reader drawer reuses. */
-import { Archive, ArchiveRestore, BookOpen, Bot, ExternalLink, Eye, FileText, Heart, MessageCircle, Play, Repeat2, Star, StickyNote, Tag, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, BookOpen, ExternalLink, Eye, FileText, Heart, MessageCircle, Play, Repeat2, Star, StickyNote, FolderPen, Trash2 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { focusItem, runAction } from './actions';
-import { useIsDemo, useOriginalLanguages, type Author, type Item, type ItemTag, type Link, type Media } from './api';
+import { useIsDemo, useOriginalLanguages, type Author, type Item, type Link, type Media } from './api';
 import { deleteForever } from './ArchiveTools';
-import { CLAMP_CHARS, CLAMP_LINES, DEMO_UNAVAILABLE, DOUBTFUL_BELOW, MEDIA_MAX_HEIGHT, type View } from './constants';
+import { CLAMP_CHARS, CLAMP_LINES, DEMO_UNAVAILABLE, MEDIA_MAX_HEIGHT, type View } from './constants';
+import { CategoryRow, QuickFile } from './Categories';
 import { decodeEntities } from './edits';
 import { count, displayUrl, duration, fullDate, shortDate } from './format';
 import { goQuery, setSearch } from './nav';
-import { quoteValue } from './query';
 import { getState, openOverlay, setState, useStore } from './store';
 import { languageName, shownText } from './text';
 import { Hint, useHint } from './ui';
@@ -289,52 +289,6 @@ export function Quote({ item }: { item: Item }) {
   );
 }
 
-/** Subtle mark that an agent attached the tag, with its confidence p; amber when in the doubtful band. */
-export function AgentBadge({ confidence }: { confidence: number | null }) {
-  const doubtful = confidence != null && confidence < DOUBTFUL_BELOW;
-  return (
-    <span className={`inline-flex shrink-0 items-center gap-0.5 not-italic tabular-nums ${doubtful ? 'text-mark' : 'text-ink-3'}`} aria-label={`Attached by an agent${confidence != null ? `, confidence ${confidence.toFixed(2)}` : ''}`}>
-      <Bot size={11} aria-hidden />
-      {confidence != null && confidence.toFixed(2).replace(/^0/, '')}
-    </span>
-  );
-}
-
-function TagChip({ tag, children }: { tag: ItemTag; children: ReactNode }) {
-  const proposed = tag.status === 'proposed';
-  const byAgent = tag.attached_by !== 'human' && tag.attached_by !== 'import';
-  return (
-    <button
-      onClick={() => goQuery(`#${quoteValue(tag.path.join('/'))}`)}
-      title={`${proposed ? 'Proposed tag (not approved yet)' : 'Tag'} ${tag.path.join('/')}${byAgent ? ` · attached by an agent${tag.confidence != null ? `, confidence ${tag.confidence.toFixed(2)}` : ''}` : ''}`}
-      // Proposed tags are dashed, italic and unfilled until approved; approved ones are solid.
-      className={`inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-px text-xs hover:border-ink-3 ${proposed ? 'border-dashed border-ink-3 italic text-ink-2' : 'border-line bg-sunken/60 text-ink-2'}`}
-    >
-      <span aria-hidden className={`h-1.5 w-1.5 shrink-0 rounded-full ${proposed ? 'border border-ink-3' : ''}`} style={proposed ? undefined : { background: tag.color ?? 'var(--ink-3)' }} />
-      <span className="truncate">{children}</span>
-      {proposed && <span className="not-italic text-ink-3">?</span>}
-      {byAgent && <AgentBadge confidence={tag.confidence} />}
-    </button>
-  );
-}
-
-/** Primary tag as a breadcrumb path, then the secondary, then the rest as chips. */
-export function TagRow({ tags }: { tags: ItemTag[] }) {
-  if (!tags.length) return null;
-  const order = { primary: 0, secondary: 1, other: 2 };
-  return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {[...tags]
-        .sort((a, b) => order[a.role] - order[b.role])
-        .map((t) => (
-          <TagChip key={t.tag_id} tag={t}>
-            {t.role === 'primary' ? <span className="font-semibold text-ink">{t.path.join(' › ')}</span> : t.role === 'secondary' ? <span className="font-medium">{t.name}</span> : t.name}
-          </TagChip>
-        ))}
-    </div>
-  );
-}
-
 export function Engagement({ item }: { item: Item }) {
   const stat = (icon: ReactNode, n: number | null, label: string) =>
     n != null && (
@@ -441,8 +395,8 @@ function CardActions({ item }: { item: Item }) {
       <Hint label={item.starred ? 'Unstar' : 'Star'} action="item.star"><button className={cls} aria-label="Star" aria-pressed={item.starred} onClick={act('item.star')}>
         <Star size={15} className={item.starred ? 'fill-mark text-mark' : ''} />
       </button></Hint>
-      <Hint label={'Add a tag'} action="item.tag"><button className={cls} aria-label="Add a tag" onClick={act('item.tag')}>
-        <Tag size={15} />
+      <Hint label={'Categories and facets'} action="item.tag"><button className={cls} aria-label="Categories and facets" onClick={act('item.tag')}>
+        <FolderPen size={15} />
       </button></Hint>
       <Hint label={item.archived ? 'Restore from Archive' : 'Move to Archive'} action="item.archive"><button className={cls} aria-label={item.archived ? 'Restore' : 'Archive'} onClick={act('item.archive')}>
         {item.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />}
@@ -470,7 +424,7 @@ function openFromClick(item: Item) {
   };
 }
 
-export function ItemCard({ item, view }: { item: Item; view: View }) {
+export function ItemCard({ item, view, triage }: { item: Item; view: View; triage?: boolean }) {
   const focused = useStore((s) => s.focusId === item.id);
   const selected = useStore((s) => s.selection.has(item.id));
   const selecting = useStore((s) => s.selection.size > 0);
@@ -492,11 +446,7 @@ export function ItemCard({ item, view }: { item: Item; view: View }) {
           {(item.snippet != null ? decode(item.snippet.replace(/<\/?(?:mark|b|em)>/g, '')) : shown.text).replace(/\s+/g, ' ')}
         </span>
         <span className="flex max-w-[30%] shrink-0 items-center gap-1 overflow-hidden max-sm:hidden">
-          {item.tags.slice(0, 2).map((t) => (
-            <TagChip key={t.tag_id} tag={t}>
-              {t.name}
-            </TagChip>
-          ))}
+          <CategoryRow item={item} compact />
         </span>
         {item.media.length > 0 && <span className="shrink-0 text-xs text-ink-3">{item.media[0].type === 'photo' ? `${item.media.length} img` : 'video'}</span>}
         <Marks item={item} />
@@ -537,7 +487,8 @@ export function ItemCard({ item, view }: { item: Item; view: View }) {
         {item.quote && !item.quoted && <p className="text-sm text-ink-3">Quoted post unavailable</p>}
         {preview && !item.media.length && <span className="truncate text-sm text-primary">{preview.title ?? preview.domain}</span>}
         <div className="mt-auto space-y-2 pt-1">
-          <TagRow tags={item.tags} />
+          <CategoryRow item={item} />
+          {triage && !item.categories?.length && <QuickFile item={item} />}
           <div className="flex items-center justify-between gap-2">
             <span className="flex min-w-0 items-center gap-2 overflow-hidden">
               <SourceIcon source={item.source} />
@@ -572,11 +523,12 @@ export function ItemCard({ item, view }: { item: Item; view: View }) {
         <MediaBlock media={item.media} origin={item} />
         <Quote item={item} />
         {preview && <LinkPreview key={preview.url} link={preview} />}
-        <TagRow tags={item.tags} />
+        <CategoryRow item={item} />
         <div className="flex items-center gap-3">
           <SourceIcon source={item.source} />
           <Engagement item={item} />
         </div>
+        {triage && !item.categories?.length && <QuickFile item={item} />}
       </div>
     </article>
   );

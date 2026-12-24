@@ -17,7 +17,9 @@ import { quoteValue } from './query';
 import { Palette } from './Palette';
 import { Toast, ToastAction, ToastContent, ToastPortal, ToastProvider, ToastTitle, ToastViewport, toast as toastManager, useToastManager } from '@/components/ui/toast';
 import { closeOverlay, toast, toastError, useStore, type Overlay, type Toast as ToastExtra } from './store';
-import { TagPicker } from './TagPicker';
+import { CategoryFacetPicker } from './CategoryFacetPicker';
+import { RunDialog } from './ProposedPage';
+import { DeleteCategoryDialog } from './TaxonomyPage';
 import { ErrorNote, Keys, Modal, Unavailable, useBindings, useHint } from './ui';
 
 function Frame({ title, children, footer }: { title: string; children: ReactNode; footer?: ReactNode }) {
@@ -436,8 +438,12 @@ export function Overlays() {
   const o = useStore((s) => s.overlay);
   if (!o) return null;
   switch (o.kind) {
-    case 'picker':
-      return <TagPicker key={o.mode} mode={o.mode} ids={o.ids} />;
+    case 'file':
+      return <CategoryFacetPicker ids={o.ids} />;
+    case 'run':
+      return <RunDialog kind={o.action} runId={o.runId} name={o.name} />;
+    case 'deleteCategory':
+      return <DeleteCategoryDialog id={o.id} />;
     case 'palette':
       return <Palette key={o.scope ?? 'all'} scope={o.scope} initial={o.initial} />;
     case 'help':

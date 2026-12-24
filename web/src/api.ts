@@ -3,6 +3,7 @@ import { QueryClient, useQuery } from '@tanstack/react-query';
 import type { Mode } from './constants';
 import { CSRF_HEADER_VALUE, DEFAULT_SORT, DEMO_UNAVAILABLE, STORAGE_KEYS } from './constants';
 import { tokenize } from './query';
+import type { EvalState, HumanDecision, ItemCategory, ItemDiff, ItemFacet } from './taxonomy';
 
 export interface Author {
   name: string | null;
@@ -37,16 +38,6 @@ export interface Link {
   title: string | null;
   description: string | null;
   image_url: string | null;
-}
-export interface ItemTag {
-  tag_id: number;
-  name: string;
-  path: string[];
-  role: 'primary' | 'secondary' | 'other';
-  status: string;
-  color: string | null;
-  attached_by: string;
-  confidence: number | null;
 }
 export interface Relation {
   source_id: string;
@@ -86,13 +77,19 @@ export interface Item {
   unavailable_reason: string | null;
   media: Media[];
   links: Link[];
-  tags: ItemTag[];
   collections: { id: number; name: string; kind: string }[];
   quote: Relation | null;
   quoted: Item | null;
   reply_to: Relation | null;
   thread: { root_source_id: string; member_count: number } | null;
   thread_items?: Item[];
+  /** Where the item is filed, its facet values, and what the owner ruled. */
+  categories?: ItemCategory[];
+  facets?: ItemFacet[];
+  eval_state?: EvalState;
+  human_decisions?: HumanDecision[];
+  /** Only when the request compared a trial run with the active one. */
+  diff?: ItemDiff | null;
   /** Present on search results once the backend's search is in. */
   snippet?: string | null;
   score?: number | null;
@@ -106,18 +103,6 @@ export interface ItemPage {
   snapshot_id?: string | number | null;
   /** Something the server wants said about this result (for example: semantic search fell back to keyword). */
   notice?: string | null;
-}
-export interface TagNode {
-  id: number;
-  parent_id: number | null;
-  name: string;
-  description: string | null;
-  status: string;
-  origin: string;
-  color: string | null;
-  own_count: number;
-  count: number;
-  children: TagNode[];
 }
 export interface Collection {
   id: number;
@@ -271,31 +256,21 @@ const snapshots = new Map<string, string>();
  * filter parameters can express. `leftover` is what could not be applied.
  * Remove once every server has `q`.
  */
-export function legacyFilters(q: string, tags: TagNode[], collections: Collection[]): { params: Record<string, string>; leftover: string[] } {
+export function legacyFilters(q: string, collections: Collection[]): { params: Record<string, string>; leftover: string[] } {
   const params: Record<string, string> = {};
   const leftover: string[] = [];
-  const findTag = (path: string, nodes: TagNode[], prefix = ''): TagNode | undefined => {
-    for (const n of nodes) {
-      const full = prefix + n.name;
-      if (full.toLowerCase() === path.toLowerCase()) return n;
-      const hit = findTag(path, n.children, full + '/');
-      if (hit) return hit;
-    }
-  };
   for (const t of tokenize(q)) {
     const v = (t.value ?? '').toLowerCase();
     const is = t.kind === 'qualifier' && !t.negated ? `${t.key}:${v}` : '';
     if (is === 'is:starred') params.starred = 'true';
     else if (is === 'is:unread') params.read = 'false';
     else if (is === 'is:read') params.read = 'true';
-    else if (is === 'is:untagged' || is === 'tags:0') params.untagged = 'true';
     else if (is === 'is:archived') params.archived = 'true';
     else if (t.key === 'source' && is) params.source = v;
     else if (t.key === 'type' && is) params.content_type = v;
     else if (t.key === 'from' && is && !v.includes(',')) params.author = v;
     else if (t.key === 'saved' && /^\d{4}$/.test(v)) params.year = v;
     else if (t.key === 'folder' && is && collections.some((c) => c.name.toLowerCase() === v)) params.collection_id = String(collections.find((c) => c.name.toLowerCase() === v)!.id);
-    else if (t.kind === 'tag' && !t.negated && findTag(t.value!, tags)) params.tag_id = String(findTag(t.value!, tags)!.id);
     else leftover.push(t.raw);
   }
   return { params, leftover };
@@ -331,14 +306,12 @@ export async function fetchItems(p: ItemsParams): Promise<ItemPageResult> {
     if (page.snapshot_id != null) snapshots.set(snapKey, String(page.snapshot_id));
     return { ...page, leftover };
   }
-  const [tags, collections] = await Promise.all([queryClient.ensureQueryData(tagsQuery), queryClient.ensureQueryData(collectionsQuery)]);
-  const legacy = legacyFilters(p.q, tags, collections);
+  const legacy = legacyFilters(p.q, await queryClient.ensureQueryData(collectionsQuery));
   leftover = legacy.leftover;
   for (const [k, v] of Object.entries(legacy.params)) search.set(k, v);
   return { ...(await api<ItemPage>(`/api/items?${search}`)), leftover };
 }
 
-export const tagsQuery = { queryKey: ['tags'], queryFn: () => api<TagNode[]>('/api/tags') };
 export const collectionsQuery = { queryKey: ['collections'], queryFn: () => api<Collection[]>('/api/collections') };
 export const statsQuery = { queryKey: ['stats'], queryFn: () => api<Record<string, number | string | null>>('/api/stats') };
 export const facetsQuery = { queryKey: ['facets'], queryFn: () => api<{ sources: { value: string; count: number }[]; years: { value: string; count: number }[] }>('/api/facets') };
@@ -427,21 +400,7 @@ export async function listOfQuery(q: string): Promise<ItemList | undefined> {
   return (await queryClient.ensureQueryData(listsQuery)).find((l) => l.name.toLowerCase() === name);
 }
 
-/** A tag tree as a flat list with full paths, for type-ahead. */
-export interface FlatTag {
-  id: number;
-  path: string;
-  node: TagNode;
-  depth: number;
-}
-export function flattenTags(nodes: TagNode[], prefix = '', depth = 0): FlatTag[] {
-  return nodes.flatMap((node) => {
-    const path = prefix + node.name;
-    return [{ id: node.id, path, node, depth }, ...flattenTags(node.children, path + '/', depth + 1)];
-  });
-}
-
-/** After anything that changes items or tags: refresh every list and count. */
+/** After anything that changes items or their filing: refresh every list and count. */
 export function invalidateLibrary() {
-  for (const key of ['items', 'item', 'stats', 'tags', 'facets', 'collections', 'lists', 'suggest']) void queryClient.invalidateQueries({ queryKey: [key] });
+  for (const key of ['items', 'item', 'stats', 'facets', 'collections', 'lists', 'suggest', 'taxonomy', 'runs', 'questions']) void queryClient.invalidateQueries({ queryKey: [key] });
 }

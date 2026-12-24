@@ -1,19 +1,21 @@
-/** The main view (also the Archive): search bar, tag chip row, the items in one of three layouts, numbered pages. */
+/** The main view (also the Archive): search bar, filter chips, the items in one of three layouts, numbered pages. */
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Link, useSearch } from '@tanstack/react-router';
-import { Archive, ArchiveRestore, BookmarkPlus, Captions, ChevronLeft, ChevronRight, LayoutGrid, List, ListPlus, Menu, Rows3, Sparkles, Star, Tag, Trash2, X } from 'lucide-react';
+import { Archive, ArchiveRestore, BookmarkPlus, Captions, ChevronLeft, ChevronRight, LayoutGrid, List, ListPlus, Menu, Rows3, Sparkles, Star, FolderPen, Trash2, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { runAction, setArchived } from './actions';
 import { ArchiveTools, deleteForever } from './ArchiveTools';
-import { api, ApiError, fetchItems, publicConfigQuery, useCapabilities, useIsDemo, useWhyUnavailable, type Item, type Suggest } from './api';
+import { ApiError, fetchItems, publicConfigQuery, useCapabilities, useIsDemo, useWhyUnavailable } from './api';
 import { DEMO_UNAVAILABLE, PAGE_SIZES, SORTS, STORAGE_KEYS, type View } from './constants';
 import { ItemCard } from './ItemCard';
 import { goQuery, setSearch, withDefaults, type LibrarySearch } from './nav';
-import { hasToken, quoteValue, toggleToken } from './query';
+import { StateFilter } from './FacetFilter';
+import { hasToken } from './query';
+import { STATE_TOKENS } from './taxonomy';
 import { FilterChips, SearchBar } from './SearchBar';
 import { getState, openOverlay, setState, useStore } from './store';
 import { ErrorNote, Hint, useHint } from './ui';
@@ -66,47 +68,6 @@ function Skeletons({ view }: { view: View }) {
   );
 }
 
-/** Tags of the current result with counts; clicking one narrows the view. Counts come from the server's
- *  suggestions when it has them, otherwise from the items on this page. */
-function TagChips({ q, items }: { q: string; items: Item[] }) {
-  const caps = useCapabilities();
-  // The suggest endpoint counts each value inside the current result: ask it for tags (`#`) and for `is:` states.
-  const ask = (suffix: string) => {
-    const probe = q ? `${q} ${suffix}` : suffix;
-    return { queryKey: ['suggest', 'chips', probe], queryFn: () => api<Suggest>(`/api/search/suggest?${new URLSearchParams({ q: probe, cursor: String(probe.length) })}`), enabled: caps.suggest, placeholderData: keepPreviousData };
-  };
-  const suggestedTags = useQuery(ask('#')).data;
-  const suggestedStates = useQuery(ask('is:')).data;
-
-  let tags: { token: string; label: string; count: number | null }[];
-  let untagged: number | null;
-  if (suggestedTags) {
-    // `#a/*` ("only what is beneath") is a refinement for the bar, not a chip.
-    tags = suggestedTags.suggestions.filter((s) => s.kind === 'tag' && !/\/\*"?\s*$/.test(s.insert) && s.count !== 0).map((s) => ({ token: s.insert.trim(), label: s.label, count: s.count }));
-    untagged = suggestedStates?.suggestions.find((s) => s.insert.trim() === 'untagged')?.count ?? null;
-  } else {
-    const counts = new Map<string, number>();
-    for (const item of items) for (const t of item.tags) counts.set(t.path.join('/'), (counts.get(t.path.join('/')) ?? 0) + 1);
-    tags = [...counts].sort((a, b) => b[1] - a[1]).map(([path, n]) => ({ token: `#${quoteValue(path)}`, label: path, count: n }));
-    untagged = items.filter((i) => !i.tags.length).length;
-  }
-  const chip = (token: string, label: string, n: number | null) => {
-    const on = hasToken(q, token);
-    return (
-      <button key={token} aria-pressed={on} onClick={() => setSearch({ q: toggleToken(q, token), page: undefined, item: undefined })} className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-sm ${on ? 'border-primary bg-accent text-primary' : 'border-line bg-surface text-ink-2 hover:border-ink-3'}`}>
-        {label}
-        {n != null && <span className="text-xs tabular-nums text-ink-3">{n.toLocaleString()}</span>}
-      </button>
-    );
-  };
-  return (
-    <div className="flex items-center gap-1.5 overflow-x-auto py-0.5" aria-label="Filter by tag" title={suggestedTags ? undefined : 'Counts are for the items on this page'}>
-      {chip('is:untagged', 'Untagged', untagged)}
-      {tags.slice(0, 24).map((t) => chip(t.token, t.label, t.count))}
-    </div>
-  );
-}
-
 function BulkBar({ archived }: { archived: boolean }) {
   const demo = useIsDemo();
   const n = useStore((s) => s.selection.size);
@@ -120,7 +81,7 @@ function BulkBar({ archived }: { archived: boolean }) {
   );
   return (
     // On a phone the bar is fixed at the bottom; on a desktop it takes the toolbar's place, so nothing moves.
-    <div role="toolbar" aria-label="Actions for the selection" className="flex h-10 items-center gap-1 rounded-lg border border-primary bg-surface px-2 max-sm:fixed max-sm:inset-x-2 max-sm:bottom-2 max-sm:z-30 max-sm:overflow-x-auto max-sm:shadow-pop">
+    <div role="toolbar" aria-label="Actions for the selection" className="flex h-10 items-center gap-1 rounded-lg border border-primary bg-surface px-2 max-sm:fixed max-sm:inset-x-2 max-sm:bottom-[calc(0.5rem+env(safe-area-inset-bottom))] max-sm:z-30 max-sm:overflow-x-auto max-sm:shadow-pop">
       <span className="shrink-0 px-1 text-sm font-semibold tabular-nums">{n.toLocaleString()} selected</span>
       {n < total && (
         <button className="shrink-0 text-sm text-primary hover:underline max-sm:hidden" onClick={() => runAction('select.all')} title={hint('Select all', 'select.all')}>
@@ -128,8 +89,7 @@ function BulkBar({ archived }: { archived: boolean }) {
         </button>
       )}
       <span className="mx-1 h-5 w-px shrink-0 bg-line max-sm:hidden" />
-      {button('Tag', 'item.tag', <Tag size={15} />)}
-      {button('Untag', 'item.untag', <Tag size={15} className="opacity-50" />)}
+      {button('File', 'item.tag', <FolderPen size={15} />)}
       {button('Star', 'item.star', <Star size={15} />)}
       {button('Read', 'item.read', <List size={15} />)}
       {button('Add to list', 'item.list', <ListPlus size={15} />)}
@@ -179,7 +139,7 @@ function Toolbar({ s, total }: { s: ReturnType<typeof withDefaults>; total: numb
       <Button variant="ghost" className="px-2" disabled={!caps.savedViews} title={caps.savedViews ? 'Save this search as a view' : 'Saved views are not available on this server yet'} onClick={() => openOverlay({ kind: 'saveView' })}>
         <BookmarkPlus size={15} /> <span className="max-md:sr-only">Save view</span>
       </Button>
-      <NativeSelect aria-label="Sort" className="min-w-0 max-w-40 shrink" value={s.sort} onChange={(e) => setSearch({ sort: e.target.value, page: undefined })}>
+      <NativeSelect aria-label="Sort" className="min-w-0 max-w-40 shrink max-sm:flex-1 max-sm:basis-0" value={s.sort} onChange={(e) => setSearch({ sort: e.target.value, page: undefined })}>
         {SORTS.map((o) => (
           <NativeSelectOption key={o.value} value={o.value}>
             {o.label}
@@ -288,6 +248,13 @@ function FirstRun() {
 
 function Empty({ q, archived }: { q: string; archived: boolean }) {
   if (!q && !archived) return <FirstRun />;
+  if (STATE_TOKENS.includes(q))
+    return (
+      <div className={`${COLUMN} rounded-lg border border-dashed border-line px-6 py-12 text-center`}>
+        <p className="font-semibold">{q === 'state:unscored' ? 'Every post has been scored' : 'No post is waiting for a category'}</p>
+        <p className="mt-1 text-sm text-ink-2">A new post that fits no category waits here.</p>
+      </div>
+    );
   return (
     <div className={`${COLUMN} rounded-lg border border-dashed border-line px-6 py-12 text-center`}>
       <p className="font-semibold">{archived ? 'The Archive is empty' : 'Nothing matches this search'}</p>
@@ -314,6 +281,8 @@ export function Library({ archived = false }: { archived?: boolean }) {
   const params = { q: s.q, mode: s.mode, sort: s.sort, page: s.page, size: s.size, archived, snap: s.snap };
   const query = useQuery({ queryKey: ['items', params], queryFn: () => fetchItems(params), placeholderData: keepPreviousData });
   const selecting = useStore((st) => st.selection.size > 0);
+  // The Uncategorized view: its cards offer the closest categories.
+  const triage = STATE_TOKENS.some((t) => hasToken(s.q, t));
   const data = query.data;
   const fresh = data && !query.isPlaceholderData;
 
@@ -374,7 +343,7 @@ export function Library({ archived = false }: { archived?: boolean }) {
           <Toolbar s={s} total={data?.total} />
         </div>
         {selecting && <BulkBar archived={archived} />}
-        {!archived && <TagChips q={s.q} items={data?.items ?? []} />}
+        {!archived && triage && <StateFilter q={s.q} />}
       </header>
 
       <main className="pt-3" aria-label={archived ? 'Archive' : 'Library'}>
@@ -395,7 +364,7 @@ export function Library({ archived = false }: { archived?: boolean }) {
           // Dimmed while the next result loads; the old one stays in place so nothing jumps.
           <div className={`${LAYOUT[s.view]} ${query.isPlaceholderData ? 'opacity-60' : ''}`}>
             {data.items.map((item) => (
-              <ItemCard key={item.id} item={item} view={s.view} />
+              <ItemCard key={item.id} item={item} view={s.view} triage={triage} />
             ))}
           </div>
         )}
