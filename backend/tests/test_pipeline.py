@@ -3,30 +3,33 @@ the routes and the MCP endpoint, on a small seeded library."""
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from constella.jev import Answer, Spend
+from constella.providers import Answer, JevError, Spend
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from kosha import add_item as add_item_module
+from kosha import confirm as confirming
 from kosha import jev, runs
+from kosha import taxonomy_service as taxonomy
 from kosha.app import app
 from kosha.config import DEFAULT_SETTINGS, EMBEDDING_DIM
 from kosha.models import (
+    Category,
     Collection,
+    HumanDecision,
     Item,
+    ItemCategory,
     ItemCollection,
     ItemEmbedding,
     ItemLink,
-    ItemTag,
-    JevAnswer,
     List,
     ListItem,
     ResultSet,
     SavedView,
+    ScoreCacheRow,
     SpendLedger,
-    Tag,
 )
-from kosha.pipeline import executor, run_query, writes
+from kosha.pipeline import executor, run_query
 from kosha.pipeline.parser import split
 from kosha.search import engine
 from kosha.search.embeddings import DOC_MODEL
@@ -45,33 +48,58 @@ def vec(axis: int, tilt: float = 0.0) -> list[float]:
     return v
 
 
+TOPICS = ("robot", "cook", "retriev")
+
+
+def topic_of(words: str) -> str:
+    return next((t for t in TOPICS if t in words.lower()), "retriev")
+
+
 class FakeJev:
-    """Says yes (0.95) when the text is about retrieval, else 0.1; counts what it is asked."""
-    model = "fake-jev"
+    """Says yes (0.95) when the text is about the topic of the question (retrieval
+    unless it names another), else 0.1; a "which one?" picks the option on the
+    text's topic. Counts what it is asked, in place of a provider."""
+    provider, model, is_local = "fastino", "fake-jev", False
 
     def __init__(self):
         self.asked = 0
+        self.fail_after = None  # answer this many, then lose the connection
+        self.during = lambda: None  # runs while the "provider" works
 
-    def ask(self, pairs, by):
-        assert by == jev.JEV_LAYOUT  # one layout everywhere
-        self.asked += len(pairs)
-        answers = []
-        for question, _, text in pairs:
-            topic = "robot" if "robot" in question.instructions.lower() else "cook" if "cook" in question.instructions.lower() else "retriev"
-            p = 0.95 if topic in text.lower() else 0.1
-            answers.append(Answer(p, 0.9 if question.levels else None))
-        return answers, Spend(requests=1, input_tokens=100 * len(pairs), usd=0.001 * len(pairs), asked=len(pairs))
+    def answer(self, question, words: str) -> Answer:
+        if question.kind == "choice":
+            named = {key: f"{(question.option_names or {}).get(key, '')} {description}".lower() for key, description in question.options.items()}
+            topic = next((t for t in TOPICS if t in words.lower()), None)
+            picked = next((key for key, text in named.items() if topic and topic in text), "__none__")
+            return Answer(None, picked, 0.9, {key: 0.9 if key == picked else 0.02 for key in question.options})
+        return Answer(0.95 if topic_of(question.instructions) in words.lower() else 0.1, confidence=0.9 if question.levels else None)
+
+    async def ask_async(self, pairs, by, on_answers=None):
+        assert by in (jev.JEV_LAYOUT, "item")
+        self.during()
+        done = pairs if self.fail_after is None else pairs[:self.fail_after]
+        self.asked += len(done)
+        answers = [self.answer(question, words) for question, _, words in done]
+        spend = Spend(requests=1, input_tokens=100 * len(done), usd=0.001 * len(done), asked=len(done))
+        if on_answers:
+            await on_answers(dict(enumerate(answers)))
+        if len(done) < len(pairs):
+            error = JevError("connection dropped")
+            error.partial = (answers + [None] * (len(pairs) - len(done)), spend)
+            raise error
+        return answers, spend
 
 
 @pytest.fixture
 def fake(monkeypatch):
     client = FakeJev()
-    monkeypatch.setattr(jev, "get_client", lambda: client)
+    monkeypatch.setattr(jev, "get_client", lambda provider="fastino": client)
     topic_axis = lambda text: 1 if "robot" in text.lower() else 2 if "cook" in text.lower() else 0  # noqa: E731
     monkeypatch.setattr(executor, "query_vector", lambda session, user_id, text: vec(topic_axis(text)))
     monkeypatch.setattr(engine, "query_vector", lambda session, user_id, text: vec(topic_axis(text)))
     monkeypatch.setattr(executor, "embed_texts", lambda texts, model, kind: ([vec(topic_axis(t)) for t in texts], 10))
     executor._library_terms.clear()
+    executor._criterion_vectors.clear()
     return client
 
 
@@ -121,16 +149,49 @@ def err(session, user, text, **kw):
     return caught.value
 
 
-def tag(session, user, name, tag_id, parent=None, namespace="main", **fields):
-    row = Tag(id=tag_id, user_id=user.id, name=name, slug=name.lower(), parent_id=parent.id if parent else None,
-              path=f"{parent.path}.{tag_id}" if parent else str(tag_id), namespace=namespace, **fields)
-    session.add(row)
-    session.flush()
-    return row
+def tree_of(session, user, run_id=None):
+    session.expire_all()
+    return taxonomy.load(session, taxonomy.get_run(session, user.id, run_id))
 
 
-def rows_of(session, tag_id):
-    return {r.item_id: r for r in session.scalars(select(ItemTag).where(ItemTag.tag_id == tag_id))}
+def category(session, user, path, description=None, run_id=None, status="approved", origin="human", **changes):
+    """The id of the category at this path, made as the owner makes one."""
+    run = taxonomy.get_run(session, user.id, run_id)
+    row = taxonomy.ensure_path(session, run, path, description or f"Posts about {path.split('/')[-1]}.", status=status, origin=origin)
+    if changes:
+        taxonomy.update_category(session, run, row.id, changes)
+    session.commit()
+    return row.id
+
+
+def agent_files(session, user, path, ids, role=None, confidence=None, run_id=None):
+    tree = tree_of(session, user, run_id)
+    sid = str(tree.find(path).stable_id)
+    taxonomy.label(session, tree, [(i, sid, role, confidence) for i in ids])
+    session.commit()
+
+
+def owner_rules(session, user, path, ids, decision="pinned", role=None):
+    tree = tree_of(session, user)
+    taxonomy.rule(session, user.id, ids, tree.run, lambda: taxonomy.decide(
+        session, user.id, ids, tree, kind="category", decision=decision, stable_id=str(tree.find(path).stable_id), role=role))
+    session.commit()
+
+
+def rows_of(session, category_id):
+    session.expire_all()
+    return {r.item_id: r for r in session.scalars(select(ItemCategory).where(ItemCategory.category_id == category_id))}
+
+
+def undo(batch_id) -> int:
+    return TestClient(app, headers={"Authorization": f"Bearer {API_TOKEN}"}).post(f"/api/undo/{batch_id}").status_code
+
+
+def confirmed(session, user, text, **kw):
+    """Preview a write, then apply it."""
+    held = q(session, user, text, **kw)
+    assert held["confirm"], held["text"]
+    return q(session, user, text, confirm=held["confirm"], **kw)
 
 
 # --- Parser -----------------------------------------------------------------
@@ -151,7 +212,12 @@ def test_split_keeps_quotes_and_regex_whole():
     ("all | | head 3", "Empty stage", 6),
     ('all | grep "open', "Missing closing quote", 11),
     ("all | head many", "is not a number", 11),
-    ("all | tag \"A\" | head 3", "must be the last stage", 6),
+    ("all | label \"A\" | head 3", "must be the last stage", 6),
+    ("all | tag \"A\"", 'Unknown stage "tag"', 6),
+    ("all | label \"A\"", "say in one line what belongs there", 12),
+    ("all | facet \"use/nope\"", "No facet value", 12),
+    ("all | enrich everything", "enrich fetch | enrich describe", 13),
+    ("all | score_labels kind maybe", "is not one of", 24),
     ("where frm:ada | head 3", "Unknown", 6),
     ("all | grep from:ada", "grep takes words", 16),
     ("all | sort shoe", 'Unknown sort "shoe"', 11),
@@ -222,7 +288,7 @@ def test_summaries(session, user, lib):
                           ("domain", "github.com  1"), ("folder", "Hardware  1"), ("year", str(NOW.year)), ("month", f"{NOW:%Y}")):
         assert expected in q(session, user, f"all | count by {dim}")["text"], dim
     stats = q(session, user, "where from:ada | stats")["text"]
-    assert f"n={N_RAG} authors=1" in stats and "untagged=30" in stats and "embedded=30" in stats
+    assert f"n={N_RAG} authors=1" in stats and "placed=0 (0%) uncategorized=30" in stats and "embedded=30" in stats
     assert "stats likes: n=6 min=31 median=33.50 max=36" in q(session, user, "where from:bob | stats likes")["text"]
     terms = q(session, user, "where from:bob | terms 10")["text"]
     assert "robot" in terms and "servo" in terms and "retriev" not in terms
@@ -230,19 +296,27 @@ def test_summaries(session, user, lib):
 
 
 def test_groups_and_drill_down(session, user, lib):
-    result = q(session, user, "all | groups 3 as t")
-    assert "@t1 n=30 cohesion=" in result["text"] and "@t2 n=6" in result["text"] and "@t3 n=4" in result["text"]
-    assert result["text"].count("  - ") == 9  # three samples a group
+    category(session, user, "Robots", "Robot hardware builds.")
+    result = q(session, user, "all | groups 3 as t viz")
+    text = result["text"]
+    assert "@t1  n=30" in text and "@t2  n=6" in text and "@t3  n=4" in text
+    card = text[text.index("@t2  n=6"):text.index("@t3  n=4")]
+    assert "servo" in card and "author: @bob" in card and "closest=Robots" in card  # its terms, its authors, its closest category
+    import base64
+    assert base64.b64decode(result["image"]).startswith(b"\x89PNG")
     assert set(session.scalar(select(ResultSet.item_ids).where(ResultSet.name == "t2"))) == set(lib["robot"])
     second = q(session, user, "@t1 | groups 2 as t1.")
-    assert "@t1.1 n=" in second["text"] and q(session, user, "@t1.1 | count")["n"] + q(session, user, "@t1.2 | count")["n"] == N_RAG
+    assert "@t1.1  n=" in second["text"] and q(session, user, "@t1.1 | count")["n"] + q(session, user, "@t1.2 | count")["n"] == N_RAG
+    # Too few for a map: the groups are still there, and a line says why there is no picture.
+    few = q(session, user, "where from:cy | groups 1 viz")
+    assert few["image"] is None and "viz: no map" in few["text"] and "@g1  n=4" in few["text"]
 
 
 def test_show_fields_and_token_cap(session, user, lib):
-    session.add(ItemTag(item_id=lib["robot"][0], tag_id=tag(session, user, "Robots", 50).id, role="primary"))
-    session.commit()
-    row = q(session, user, f"where id:{lib['robot'][0]} | show id author date body:20 title tags folder domain url summary:10")["rows"][0]
-    assert row["author"] == "@bob" and row["body"] == "Robot arm build log…" and row["tags"] == "Robots*"
+    category(session, user, "Robots")
+    owner_rules(session, user, "Robots", [lib["robot"][0]])
+    row = q(session, user, f"where id:{lib['robot'][0]} | show id author date body:20 title categories state folder domain url summary:10")["rows"][0]
+    assert row["author"] == "@bob" and row["body"] == "Robot arm build log…" and (row["categories"], row["state"]) == ("Robots*!", "placed")
     assert row["folder"] == "Hardware" and row["domain"] == "github.com" and len(row["date"]) == 10
     default = q(session, user, "all")
     assert default["text"].count("\n") == 1 + executor.DEFAULT_ROWS and default["rows"] == []  # counts plus five compact rows
@@ -262,7 +336,7 @@ def test_jev_threshold_cache_and_ledger(session, user, lib, fake):
     assert first["n"] == N_RAG and fake.asked == lib["all"] - 1  # the thin item is never sent
     assert first["spent_usd"] == pytest.approx(0.001 * (lib["all"] - 1)) and "skipped_thin=1" in first["text"]
     assert "p: <0.2:9  0.2-0.5:0  0.5-0.8:0  0.8-0.9:0  >=0.9:30" in first["text"]
-    assert session.scalar(select(func.count()).select_from(JevAnswer)) == lib["all"] - 1
+    assert session.scalar(select(func.count()).select_from(ScoreCacheRow)) == lib["all"] - 1
     # the same question again costs nothing: no call, no dollars, and the ledger says what it would have cost
     again = q(session, user, 'all | jev "Is this about retrieval-augmented generation?" >= 0.9')
     assert again["n"] == N_RAG and fake.asked == lib["all"] - 1 and again["spent_usd"] == 0
@@ -287,20 +361,12 @@ def test_jev_threshold_cache_and_ledger(session, user, lib, fake):
 def test_jev_failure_midway_keeps_the_paid_part_in_the_ledger(session, user, lib, fake, monkeypatch):
     """A call that fails after some requests were answered: those answers are
     cached and billed, so the ledger must show them and the retry asks the rest."""
-    real = fake.ask
-
-    def half_then_fail(pairs, by):
-        answers, spend = real(pairs[:10], by)
-        error = jev.cj.JevError("connection dropped")
-        error.partial = (answers + [None] * (len(pairs) - 10), spend)
-        raise error
-
-    monkeypatch.setattr(fake, "ask", half_then_fail)
+    fake.fail_after = 10
     message = err(session, user, 'all | jev "Is this about retrieval-augmented generation?"').message
     assert "connection dropped" in message and "$0.0100 was spent on 10 answers" in message
     row = session.scalars(select(SpendLedger).where(SpendLedger.operation == "jev_failed")).one()
     assert float(row.amount_usd) == pytest.approx(0.01) and row.meta["asked"] == 10
-    monkeypatch.setattr(fake, "ask", real)
+    fake.fail_after = None
     again = q(session, user, 'all | jev "Is this about retrieval-augmented generation?"')
     assert f"asked={lib['all'] - 11} cached=10" in again["text"]
 
@@ -308,7 +374,7 @@ def test_jev_failure_midway_keeps_the_paid_part_in_the_ledger(session, user, lib
 def test_jev_score_budget_and_confirm(session, user, lib, fake, monkeypatch):
     scored = q(session, user, 'where from:ada | head 3 | jev score "How useful is this for building a RAG system?" as use | show id use')
     assert [r["use"] for r in scored["rows"]] == [0.95] * 3
-    assert session.scalar(select(JevAnswer.answer).limit(1)) == {"confidence": 0.9}
+    assert session.scalar(select(ScoreCacheRow.confidence).limit(1)) == 0.9
     assert "2 to 10 levels" in err(session, user, 'all | jev score "q?" "only one"').message
     # over the per-call budget: refused before anything is sent
     asked = fake.asked
@@ -326,120 +392,207 @@ def test_jev_score_budget_and_confirm(session, user, lib, fake, monkeypatch):
     assert done["n"] == N_COOK - 1 and fake.asked == asked + lib["all"] - 1
 
 
-def test_score_labels(session, user, lib, fake):
-    ai = tag(session, user, "AI", 60, description="Artificial intelligence")
-    tag(session, user, "RAG", 61, ai, description="Retrieval augmented generation: retrieving documents to ground answers")
-    tag(session, user, "Robots", 62, description="Robot hardware builds", status="proposed")
-    tag(session, user, "Old", 63, description="A rejected robot label", status="rejected")
+@pytest.fixture
+def filed(session, user, lib):
+    """Categories to score against, one that only groups, and a facet."""
+    ids = {path: category(session, user, path, description, **changes) for path, description, changes in (
+        ("AI", "Artificial intelligence.", {"scorable": False}),
+        ("AI/RAG", "Retrieval augmented generation: retrieving documents to ground answers.", {}),
+        ("Robots", "Robot hardware builds.", {}), ("Kitchen", "Cooking at home.", {}))}
+    taxonomy.save_facet(session, taxonomy.get_run(session, user.id), {"name": "Use", "description": "What it is good for.", "values": [
+        {"name": "Dinner", "description": "Cook this."}, {"name": "Later", "description": "Robot to build."}]})
     session.commit()
+    return ids
+
+
+def test_score_labels(session, user, lib, fake, filed):
+    judged = lib["all"] - 1  # one item is too thin
     dry = q(session, user, "all | score_labels")
-    assert f"placed {N_RAG + N_ROBOT} of {lib['all'] - 1}" in dry["text"] and "AI/RAG  30" in dry["text"] and "Robots  6" in dry["text"]
-    assert session.scalar(select(func.count()).select_from(ItemTag)) == 0  # nothing written without apply
-    assert q(session, user, "all | score_labels | where p:>=0.8")["n"] == N_RAG + N_ROBOT
-    assert "placed 0 of" in q(session, user, "where from:bob | score_labels #AI")["text"]
-    asked = fake.asked
+    assert f"placed {judged} of {judged}" in dry["text"] and "AI/RAG  30" in dry["text"] and "Robots  6" in dry["text"] and "facet use/dinner  3" in dry["text"]
+    assert "asked about 3 categories" in dry["text"] and "2 facet values" in dry["text"]  # the grouping category is not asked about
+    assert fake.asked == judged * 5 and session.scalar(select(func.count()).select_from(ItemCategory)) == 0  # nothing is written without apply
+    # Another cut-off, a scope, or applying it: the same answers, for free.
+    assert "placed 0 of" in q(session, user, "all | score_labels >= 0.99")["text"]
+    assert "placed 0 of" in q(session, user, 'where from:bob | score_labels scope "AI"')["text"]
+    assert q(session, user, "all | score_labels | where p:>=0.8")["n"] == judged
     preview = q(session, user, "all | score_labels apply")
-    assert "PREVIEW" in preview["text"] and preview["confirm"] and fake.asked == asked  # answers came from the cache
-    applied = q(session, user, "all | score_labels apply", confirm=preview["confirm"])
-    assert applied["batch_id"] and "new=36" in applied["text"]
-    rag_rows = rows_of(session, 61)
-    assert len(rag_rows) == N_RAG and all(r.role == "primary" and r.attached_by == "agent" and r.confidence == 0.95 for r in rag_rows.values())
+    assert "PREVIEW" in preview["text"] and preview["confirm"] and preview["spent_usd"] == 0 and fake.asked == judged * 5
+    owner_rules(session, user, "AI/RAG", [lib["rag"][0]], "rejected")
+    applied = confirmed(session, user, "all | score_labels apply")
+    assert "filed=38 of=39" in applied["text"] and fake.asked == judged * 5
+    rows = rows_of(session, filed["AI/RAG"])
+    assert set(rows) == set(lib["rag"][1:]) and all((r.role, r.source, r.confidence) == ("primary", "classifier", 0.95) for r in rows.values())
+    assert q(session, user, "where facet:use/dinner")["n"] == 3 and q(session, user, "where state:unscored")["n"] == 1
+    assert q(session, user, "where origin:classifier conf:>0.9")["n"] == 38
+    near = q(session, user, f"where id:{lib['rag'][0]} | show id state")["rows"][0]
+    assert near["state"] == "unplaced"  # judged, and nothing else fits
+    assert undo(applied["batch_id"]) == 204 and rows_of(session, filed["AI/RAG"]) == {}
+    assert q(session, user, "where state:unscored")["n"] == lib["all"]  # what the round noted is undone with it
 
 
-def test_score_labels_skips_a_parent_without_a_definition(session, user, lib, fake):
-    """A parent that only groups its children is not asked about; a leaf without
-    a definition still is (by its name)."""
-    box = tag(session, user, "Retrieval things", 64)
-    tag(session, user, "RAG", 65, box, description="Retrieval augmented generation: retrieving documents to ground answers")
-    tag(session, user, "Robot builds", 66)
+def test_score_labels_replaces_only_the_scorers_own_word(session, user, lib, fake, filed):
+    confirmed(session, user, "all | score_labels apply")
+    agent_files(session, user, "Kitchen", [lib["robot"][0]], "primary")
+    session.execute(Item.__table__.update().where(Item.id.in_(lib["robot"][:2])).values(body="Cooking a long stew on a Sunday, slowly"))
     session.commit()
-    dry = q(session, user, "all | score_labels")
-    assert "labels 2 " in dry["text"] and "Retrieval things/RAG  30" in dry["text"] and "Robot builds  6" in dry["text"]
+    q(session, user, "where from:bob | score_labels apply")
+    robots, kitchen = rows_of(session, filed["Robots"]), rows_of(session, filed["Kitchen"])
+    assert set(robots) == set(lib["robot"][2:])                       # both texts changed, so the scorer takes its word back
+    assert kitchen[lib["robot"][0]].source == "agent" and kitchen[lib["robot"][1]].source == "classifier"
+
+
+def test_score_labels_which_one_and_how_well(session, user, lib, fake, filed):
+    one = q(session, user, "where from:ada,bob | score_labels kind choice targets categories")
+    assert "placed 36 of 36" in one["text"] and "AI/RAG  30" in one["text"] and fake.asked == 36  # one question an item
+    session.execute(Item.__table__.update().where(Item.id == lib["robot"][0]).values(body="Nothing here about any of the subjects held"))
+    session.commit()
+    none = q(session, user, f"where id:{lib['robot'][0]} | score_labels kind choice targets categories apply")
+    assert "placed 0 of 1" in none["text"]  # "none of these" files it nowhere
+    graded = q(session, user, "where from:cy | score_labels kind score targets categories shortlist 1")
+    assert "placed 3 of 3" in graded["text"] and "Kitchen  3" in graded["text"]
+    monkey = err(session, user, 'all | score_labels scope "Nope"')
+    assert "No category at Nope" in monkey.message and monkey.position == 25
+
+
+# --- Enriching --------------------------------------------------------------
+def test_enrich_fetch_reads_links_once(session, user, lib, monkeypatch):
+    from constella.enrich import LinkMeta
+
+    from kosha.pipeline import enrichment
+
+    asked = []
+
+    def pages(urls):
+        asked.append(urls)
+        return [LinkMeta(url=u, status="ok", title="Six-axis arm", description="Drawings and firmware for a printable arm") for u in urls]
+
+    monkeypatch.setattr(enrichment, "_fetch", pages)
+    link = session.scalars(select(ItemLink)).one()
+    first = q(session, user, "all | enrich fetch")
+    session.expire_all()
+    assert "tried=1 filled=1 failed=0 left=0" in first["text"] and asked == [["https://github.com/acme/arm"]]
+    assert (link.title, link.description) == ("arm", "Drawings and firmware for a printable arm")  # what was held stays
+    assert "printable arm" in jev.item_texts(session, user.id, [lib["robot"][0]])[lib["robot"][0]]
+    assert "tried=0" in q(session, user, "all | enrich fetch")["text"]
+
+
+def test_enrich_describe_asks_first_and_pays_once(session, user, lib, monkeypatch):
+    from constella import enrich
+
+    from kosha import llm
+
+    calls = []
+
+    def describe(items, *, dry_run, cache, max_usd, **options):
+        keys = {i.id: f"k{i.id}" for i in items}
+        known = cache.get_many(keys.values())
+        todo = [i.id for i in items if keys[i.id] not in known]
+        run = enrich.DescribeRun(dry_run, cached=len(known), requests=1 if todo else 0)
+        if dry_run:
+            run.unsent_ids, run.usd = todo, 0.002 * len(todo)
+            return run
+        calls.append(todo)
+        cache.put_many({keys[i]: f"A line about {i}" for i in todo})
+        run.lines, run.usd = {i.id: f"A line about {i.id}" for i in items}, 0.001 * len(todo)
+        return run
+
+    monkeypatch.setattr(llm.enrich, "describe", describe)
+    monkeypatch.setattr(llm, "_api_key", lambda *a, **k: "a-key")
+    text = "where from:bob | enrich describe max 0.1"
+    held = q(session, user, text)
+    assert "needs_confirm" in held["text"] and "6 items" in held["text"] and "at most $0.0120" in held["text"] and not calls
+    done = q(session, user, text, confirm=held["confirm"])
+    assert "described=6" in done["text"] and done["spent_usd"] == pytest.approx(0.006) and len(calls[0]) == 6
+    one = lib["robot"][0]
+    assert f"A line about {one}" in jev.item_texts(session, user.id, [one])[one]  # the scorer reads it
+    row = session.scalars(select(SpendLedger).where(SpendLedger.operation == "describe")).one()
+    assert float(row.amount_usd) == pytest.approx(0.006)
+    again = q(session, user, text)  # nothing new to send: no token, no money
+    assert again["confirm"] is None and again["spent_usd"] == 0 and calls[-1] == []
+    assert undo(done["batch_id"]) == 204
+    session.expire_all()
+    assert "A line about" not in jev.item_texts(session, user.id, [one])[one]
+
+
+def test_enrich_annotate(session, user, lib):
+    one = lib["thin"]
+    assert one not in jev.item_texts(session, user.id, [one])
+    noted = q(session, user, f'where id:{one} | enrich annotate "A greeting from the cooking group, nothing more"')
+    session.expire_all()
+    assert "cooking group" in jev.item_texts(session, user.id, [one])[one]  # enough to judge now
+    assert "agent_note: A greeting" in q(session, user, f"where id:{one} | explore")["text"]
+    assert undo(noted["batch_id"]) == 204
+    session.expire_all()
+    assert one not in jev.item_texts(session, user.id, [one])
+    assert "at most 300" in err(session, user, f'where id:{one} | enrich annotate "{"x" * 301}"').message
 
 
 # --- Writes -----------------------------------------------------------------
 def test_small_write_applies_directly_with_jev_confidence(session, user, lib):
-    ai = tag(session, user, "AI", 70)
-    rag = tag(session, user, "RAG", 71, ai)
-    hand, removed, mine = lib["rag"][0], lib["rag"][1], lib["rag"][2]
-    session.add(ItemTag(item_id=hand, tag_id=rag.id, role="primary", attached_by="human"))
-    session.add(ItemTag(item_id=removed, tag_id=rag.id, attached_by="agent", removed_by_user=True))
-    session.add(ItemTag(item_id=mine, tag_id=rag.id, attached_by="agent", confidence=0.5))
-    session.commit()
-    result = q(session, user, 'where from:ada | sort likes asc | head 10 | jev "about retrieval augmented generation?" >= 0.9 | tag "AI/RAG"')
-    assert result["confirm"] is None and result["batch_id"] and "new=7 already=1 by_hand=1 removed_by_you=1" in result["text"]
-    rows = rows_of(session, rag.id)
-    assert rows[hand].attached_by == "human" and rows[hand].role == "primary" and rows[hand].confidence is None  # never touched
-    assert rows[removed].removed_by_user  # never put back
+    rag = category(session, user, "AI/RAG")
+    hand, removed, mine = lib["rag"][:3]
+    owner_rules(session, user, "AI/RAG", [hand])
+    owner_rules(session, user, "AI/RAG", [removed], "rejected")
+    agent_files(session, user, "AI/RAG", [mine], confidence=0.5)
+    result = q(session, user, 'where from:ada | sort likes asc | head 10 | jev "about retrieval augmented generation?" >= 0.9 | label "AI/RAG"')
+    assert result["confirm"] is None and result["batch_id"] and "new=7 already=1 by_hand=1 rejected_by_you=1" in result["text"]
+    rows = rows_of(session, rag)
+    assert (rows[hand].source, rows[hand].role) == ("human", "primary")  # never touched
+    assert removed not in rows  # never put back
     assert rows[mine].confidence == 0.95
     fresh = rows[lib["rag"][5]]
-    assert (fresh.attached_by, fresh.confidence, fresh.role, fresh.namespace) == ("agent", 0.95, "other", "main")
-    assert session.get(Tag, rag.id).status == "approved"
+    assert (fresh.source, fresh.confidence, fresh.role) == ("agent", 0.95, "primary")
     # one undo batch puts everything back
-    assert TestClient(app, headers={"Authorization": f"Bearer {API_TOKEN}"}).post(f"/api/undo/{result['batch_id']}").status_code == 204
-    session.expire_all()
-    rows = rows_of(session, rag.id)
-    assert set(rows) == {hand, removed, mine} and rows[mine].confidence == 0.5
+    assert undo(result["batch_id"]) == 204
+    rows = rows_of(session, rag)
+    assert set(rows) == {hand, mine} and rows[mine].confidence == 0.5
+    assert session.scalar(select(HumanDecision.decision).where(HumanDecision.item_id == removed)) == "rejected"
 
 
 def test_large_write_previews_then_needs_the_token(session, user, lib, monkeypatch):
-    preview = q(session, user, 'where from:ada | tag "AI/RAG"')
-    assert "PREVIEW" in preview["text"] and "30 items: new=30" in preview["text"] and "created as proposed" in preview["text"]
+    text = 'where from:ada | label "AI/RAG" describe "Retrieval for language models"'
+    preview = q(session, user, text)
+    assert "PREVIEW" in preview["text"] and "30 items: new=30" in preview["text"]
     assert preview["text"].count("@ada") == executor.PREVIEW_SAMPLES and preview["confirm"].startswith("c_")
-    assert session.scalar(select(func.count()).select_from(Tag)) == 0 and session.scalar(select(func.count()).select_from(ItemTag)) == 0
+    assert session.scalar(select(func.count()).select_from(Category)) == 0 and session.scalar(select(func.count()).select_from(ItemCategory)) == 0
     # a token for another write, a forged one, or the same one after the set changed: a new preview, nothing written
-    other = q(session, user, 'where from:ada | tag "AI/Other"')["confirm"]
+    other = q(session, user, 'where from:ada | label "AI/Other" describe "Something else"')["confirm"]
     for bad in (other, "c_ffffffffff_deadbeef", "nonsense"):
-        again = q(session, user, 'where from:ada | tag "AI/RAG"', confirm=bad)
+        again = q(session, user, text, confirm=bad)
         assert "does not match" in again["text"] and again["batch_id"] is None
-    changed = q(session, user, 'where from:ada | head 29 | tag "AI/RAG"', confirm=preview["confirm"])
-    assert "PREVIEW" in changed["text"] and session.scalar(select(func.count()).select_from(ItemTag)) == 0
-    monkeypatch.setattr(writes.time, "time", lambda: 10**10)  # an expired token
-    assert "PREVIEW" in q(session, user, 'where from:ada | tag "AI/RAG"', confirm=preview["confirm"])["text"]
+    changed = q(session, user, text.replace("| label", "| head 29 | label"), confirm=preview["confirm"])
+    assert "PREVIEW" in changed["text"] and session.scalar(select(func.count()).select_from(ItemCategory)) == 0
+    monkeypatch.setattr(confirming.time, "time", lambda: 10**10)  # an expired token
+    assert "PREVIEW" in q(session, user, text, confirm=preview["confirm"])["text"]
     monkeypatch.undo()
-    done = q(session, user, 'where from:ada | tag "AI/RAG"', confirm=preview["confirm"])
-    assert "new=30" in done["text"] and done["batch_id"]
-    created = {t.name: t for t in session.scalars(select(Tag))}
+    done = q(session, user, text, confirm=preview["confirm"])
+    assert "new=30" in done["text"] and "(new, proposed)" in done["text"] and done["batch_id"]
+    created = {c.name: c for c in session.scalars(select(Category))}
     assert created["RAG"].status == created["AI"].status == "proposed" and created["RAG"].origin == "agent"
     assert created["RAG"].parent_id == created["AI"].id and len(rows_of(session, created["RAG"].id)) == N_RAG
 
 
-def test_tag_above_the_propose_limit_goes_back_to_proposed(session, user, lib, monkeypatch):
-    monkeypatch.setattr(writes, "WRITE_PROPOSE_ABOVE", 28)
-    agent_tag = tag(session, user, "Bulk", 80, origin="agent", status="approved")
-    human_tag = tag(session, user, "Mine", 81, origin="human", status="approved")
-    session.commit()
-    for path in ("Bulk", "Mine"):
-        preview = q(session, user, f'where from:ada | tag "{path}"')
-        q(session, user, f'where from:ada | tag "{path}"', confirm=preview["confirm"])
-    session.expire_all()
-    assert session.get(Tag, agent_tag.id).status == "proposed" and session.get(Tag, human_tag.id).status == "approved"
+def test_roles_facets_unlabel_state_list_and_view(session, user, lib, filed):
+    a, b = lib["rag"][:2]
+    agent_files(session, user, "AI/RAG", [a, b], "primary")
+    owner_rules(session, user, "Robots", [b], role="primary")
+    role = lambda item, path: getattr(rows_of(session, filed[path]).get(item), "role", None)  # noqa: E731
+    assert (role(b, "Robots"), role(b, "AI/RAG")) == ("primary", "secondary")  # the owner's pin leads
+    moved = q(session, user, f'where id:{a},{b} | label "Kitchen" role primary')
+    assert "new=2 already=0 by_hand=0 rejected_by_you=0 over_limit=0" in moved["text"]
+    assert (role(a, "Kitchen"), role(a, "AI/RAG")) == ("primary", "secondary")
+    # b has two at most and the owner's stays first, so the agent's newer word takes the place of its older one
+    assert (role(b, "Robots"), role(b, "Kitchen"), role(b, "AI/RAG")) == ("primary", "secondary", None)
+    assert undo(moved["batch_id"]) == 204 and (role(a, "Kitchen"), role(a, "AI/RAG"), role(b, "AI/RAG")) == (None, "primary", "secondary")
 
+    taken = q(session, user, f'where id:{a},{b} | unlabel "Robots"')
+    assert "removed=0 by_hand=1" in taken["text"] and role(b, "Robots") == "primary"
+    assert "removed=2" in q(session, user, f'where id:{a},{b} | unlabel "AI/RAG"')["text"] and role(a, "AI/RAG") is None
 
-def test_roles_untag_state_list_and_view(session, user, lib):
-    ai = tag(session, user, "AI", 90)
-    rag = tag(session, user, "RAG", 91, ai)
-    bots = tag(session, user, "Robots", 92)
-    a, b = lib["rag"][0], lib["rag"][1]
-    for item_id, tag_id, by, conf, role in ((a, ai.id, "agent", 0.99, "other"), (a, rag.id, "agent", 0.9, "other"), (a, bots.id, "agent", 0.85, "other"),
-                                            (b, bots.id, "human", None, "primary"), (b, rag.id, "agent", 0.9, "other"), (b, ai.id, "agent", 0.8, "other")):
-        session.add(ItemTag(item_id=item_id, tag_id=tag_id, attached_by=by, confidence=conf, role=role))
-    session.commit()
-    result = q(session, user, f"where id:{a},{b} | roles auto")
-    role = lambda item, t: session.get(ItemTag, (item, t.id)).role  # noqa: E731
-    session.expire_all()
-    # a: AI is RAG's ancestor, so it does not count: RAG primary, Robots secondary
-    assert (role(a, rag), role(a, bots), role(a, ai)) == ("primary", "secondary", "other")
-    # b: the primary set by hand stays; the agent's best becomes secondary
-    assert (role(b, bots), role(b, rag), role(b, ai)) == ("primary", "secondary", "other")
-    run_query(session, user.id, f"where id:{a} | tag \"Robots\" role primary")
-    session.expire_all()
-    assert (role(a, bots), role(a, rag)) == ("primary", "other")
-    TestClient(app, headers={"Authorization": f"Bearer {API_TOKEN}"}).post(f"/api/undo/{result['batch_id']}")
-
-    untagged = q(session, user, f'where id:{a},{b} | untag "Robots"')
-    session.expire_all()
-    assert "removed=1 by_hand=1" in untagged["text"] and session.get(ItemTag, (b, bots.id)) is not None and session.get(ItemTag, (a, bots.id)) is None
+    assert "new=4" in q(session, user, 'where from:cy | facet "use/dinner"')["text"]
+    assert q(session, user, "where facet:use/dinner facet:use/later")["n"] == 4 and "use/dinner  4" in q(session, user, "all | count by facet")["text"]
+    assert "facet_only  4" in q(session, user, "all | count by state")["text"]
+    assert "removed=4" in q(session, user, 'where from:cy | unfacet "use/dinner"')["text"] and q(session, user, "where facet:use/dinner")["n"] == 0
 
     starred = q(session, user, "where from:bob | star")
     assert "changed=6" in starred["text"] and q(session, user, "where is:starred")["n"] == N_ROBOT
@@ -452,7 +605,7 @@ def test_roles_untag_state_list_and_view(session, user, lib):
     listed = q(session, user, 'where from:bob | head 3 | list "To build"')
     assert "added=3" in listed["text"] and "added=3 already=3" in q(session, user, 'where from:bob | list "To build"')["text"]
     assert q(session, user, 'where list:"To build"')["n"] == N_ROBOT and session.scalar(select(func.count()).select_from(List)) == 1
-    TestClient(app, headers={"Authorization": f"Bearer {API_TOKEN}"}).post(f"/api/undo/{listed['batch_id']}")
+    undo(listed["batch_id"])
     assert session.scalar(select(func.count()).select_from(ListItem)) == 3
 
     q(session, user, 'where from:bob type:video | sort likes asc | save view "Robot videos"')
@@ -460,27 +613,29 @@ def test_roles_untag_state_list_and_view(session, user, lib):
     assert "filter and a sort only" in err(session, user, 'where from:bob | head 2 | save view "x"').message
 
 
-# --- Label runs -------------------------------------------------------------
-def test_run_namespace_leaves_the_real_tree_alone(session, user, lib, client):
-    real = tag(session, user, "Real", 100)
-    session.add(ItemTag(item_id=lib["cook"][0], tag_id=real.id, role="primary"))
-    session.commit()
+# --- Organization runs ------------------------------------------------------
+def test_a_trial_leaves_the_library_alone(session, user, lib, client, filed):
+    owner_rules(session, user, "Kitchen", [lib["cook"][0]])
+    main = taxonomy.active_run_id(session, user.id)
     run = runs.start(session, user.id, "trial", "label-by-label", budget_usd=1.0)
-    assert run.namespace == f"run-{run.id}"
-    for author, path in (("ada", "AI/RAG"), ("bob", "Robots")):
-        preview = q(session, user, f'where from:{author} | jev "about retrieval or robots?" | tag "{path}" role primary', run_id=run.id)
-        if preview["confirm"]:
-            q(session, user, f'where from:{author} | jev "about retrieval or robots?" | tag "{path}" role primary', run_id=run.id, confirm=preview["confirm"])
-    # the run sees its own tree; `main` and the app's views do not see it
-    assert q(session, user, "where is:untagged", run_id=run.id)["n"] == N_COOK
-    assert q(session, user, "where #AI/RAG", run_id=run.id)["n"] == N_RAG
-    assert q(session, user, "where is:untagged")["n"] == lib["all"] - 1 and "No tag named #AI/RAG" in err(session, user, "where #AI/RAG").message
-    assert client.get("/api/stats").json()["untagged"] == lib["all"] - 1 and client.get("/api/stats").json()["tags"] == 1
-    assert client.get(f"/api/items/{lib['rag'][0]}").json()["tags"] == []
+    question = 'jev "about retrieval or robots?"'
+    confirmed(session, user, f'where from:ada | {question} | label "AI/RAG" role primary', run_id=run.id)
+    q(session, user, f'where from:bob | {question} | label "Machines" role primary describe "Robot things"', run_id=run.id)
+    # the trial sees its own filing; the library and the app's views do not
+    assert q(session, user, 'where category:"AI/RAG"', run_id=run.id)["n"] == N_RAG
+    assert q(session, user, "where state:uncategorized", run_id=run.id)["n"] == N_COOK
+    assert q(session, user, "where state:uncategorized")["n"] == lib["all"] - 1 and q(session, user, 'where category:"AI/RAG"')["n"] == 0
+    assert 'No category' in err(session, user, "where category:Machines").message
+    assert client.get("/api/stats").json()["uncategorized"] == lib["all"] - 1
+    assert client.get(f"/api/items/{lib['rag'][0]}").json()["categories"] == []
     status = runs.status(session, user.id, run)
-    assert status["coverage"] == pytest.approx(36 / 40) and status["tags"] == 3 and status["untagged"] == N_COOK
+    assert status["coverage"] == pytest.approx(36 / 40) and status["categories"] == 5 and status["unscored"] == N_COOK
     assert status["spend_usd"] == pytest.approx(0.036) and status["budget_usd"] == 1.0
-    assert f"run={run.id} $0.0360/$1.00" in q(session, user, "all | count", run_id=run.id)["text"]
+    assert f"run={run.id} $0.0360/$1.00" in q(session, user, "all | count", run_id=run.id, reason="how far along")["text"]
+    # every step is on the run's page, with the reason that was given
+    page = client.get(f"/api/runs/{run.id}/trace")
+    assert page.status_code == 200 and "how far along" in page.text and "allow-same-origin" not in page.headers["content-security-policy"] and "default-src 'none'" in page.text
+    assert client.get(f"/api/runs/{main}/trace").status_code == 404
     # a run's own budget is a hard stop
     run.params = {**run.params, "budget_usd": 0.0361}
     session.commit()
@@ -488,17 +643,16 @@ def test_run_namespace_leaves_the_real_tree_alone(session, user, lib, client):
     other = runs.start(session, user.id, "second", "groups-first")
     table = runs.compare(session, user.id, [run.id, other.id])
     assert "coverage: 0.9 | 0.0" in table and "strategy: label-by-label | groups-first" in table
-    # promote: preview, then the tree arrives in main as proposed, agent-attached
-    preview = runs.promote(session, user.id, run)
-    assert not preview["applied"] and preview["new_tags"] == 3 and preview["tag_rows"] == 36
-    assert session.scalar(select(func.count()).select_from(Tag).where(Tag.namespace == "main")) == 1
-    done = runs.promote(session, user.id, run, preview["confirm"])
-    assert done["applied"] and done["new"] == 36
-    promoted = session.scalar(select(Tag).where(Tag.namespace == "main", Tag.name == "RAG"))
-    assert promoted.status == "proposed" and q(session, user, "where primary:#AI/RAG tagged-by:ai")["n"] == N_RAG
     closed = runs.close(session, user.id, run)
-    assert closed["status"] == "finished" and session.get(type(run), run.id).coverage == pytest.approx(0.9)
-    assert "No running label run" in err(session, user, "all | count", run_id=run.id).message
+    assert closed["status"] == "review" and float(session.get(type(run), run.id).spend_usd) == pytest.approx(0.036)
+    # promote: a preview, then the library is this run, and what an agent proposed in it is approved
+    preview = runs.promote(session, user.id, run)
+    assert not preview["applied"] and preview["newly_placed"] == 36 and preview["decisions_kept"] == 1
+    assert taxonomy.active_run_id(session, user.id) == main
+    assert runs.promote(session, user.id, run, preview["confirm_token"])["applied"]
+    assert q(session, user, 'where category:"AI/RAG" origin:agent')["n"] == N_RAG and q(session, user, "where category:Kitchen origin:human")["n"] == 1
+    assert session.scalar(select(Category.status).where(Category.name == "Machines")) == "approved"
+    assert "No open trial run" in err(session, user, "all | count", run_id=main).message
 
 
 # --- Routes -----------------------------------------------------------------
@@ -507,8 +661,8 @@ def test_query_route(client, lib):
     assert body["n"] == N_ROBOT and body["text"].startswith(f"n={N_ROBOT} spent=$0.0000") and body["stages"][0]["out"] == N_ROBOT
     bad = client.post("/api/query", json={"q": "all | haed 3"})
     assert bad.status_code == 422 and bad.json()["detail"]["position"] == 6
-    preview = client.post("/api/query", json={"q": 'where from:ada | tag "T"'}).json()
-    applied = client.post("/api/query", json={"q": 'where from:ada | tag "T"', "confirm": preview["confirm"]}).json()
+    preview = client.post("/api/query", json={"q": 'where from:ada | label "T" describe "Things"'}).json()
+    applied = client.post("/api/query", json={"q": 'where from:ada | label "T" describe "Things"', "confirm": preview["confirm"]}).json()
     assert applied["batch_id"] and client.post(f"/api/undo/{applied['batch_id']}").status_code == 204
 
 
@@ -558,31 +712,44 @@ def test_mcp_smoke(user, lib, session, monkeypatch):
         assert rpc(http, "tools/list", Authorization="Bearer wrong").status_code == 401
         http.headers["Authorization"] = f"Bearer {API_TOKEN}"
         tools = {t["name"]: t for t in rpc(http, "tools/list").json()["result"]["tools"]}
-        assert set(tools) == {"query", "tags", "edit_item", "add_item", "jobs", "runs"}
-        assert 'jev "about RAG / retrieval-augmented generation?" >= 0.9 | tag "AI/RAG"' in tools["query"]["description"]
+        assert set(tools) == {"query", "taxonomy", "intent", "edit_item", "add_item", "jobs", "runs"}
+        assert 'jev "about RAG / retrieval-augmented generation?" >= 0.9 | label "AI/RAG"' in tools["query"]["description"]
 
         assert call(http, "query", pipeline="where from:bob | count by author").startswith(f"n={N_ROBOT} spent=$0.0000")
         assert call(http, "query", pipeline="all | haed 2").startswith('ERROR at character 6: Unknown stage "haed"')
-        preview = call(http, "query", pipeline='where from:ada | tag "AI/RAG"')
-        token = preview.split('confirm="')[1].split('"')[0]
-        assert "new=30" in call(http, "query", pipeline='where from:ada | tag "AI/RAG"', confirm=token)
+        write = 'where from:ada | label "AI/RAG" describe "Retrieval"'
+        token = call(http, "query", pipeline=write).split('confirm="')[1].split('"')[0]
+        assert "new=30" in call(http, "query", pipeline=write, confirm=token)
 
-        tree = call(http, "tags", operations=[{"op": "describe", "path": "AI/RAG", "description": "Retrieval augmented generation"},
-                                              {"op": "create", "path": "AI/Agents", "description": "Coding agents"},
-                                              {"op": "rename", "path": "AI/Agents", "name": "Coding agents"},
-                                              {"op": "move", "path": "AI/Coding agents", "parent": ""},
-                                              {"op": "merge", "path": "Coding agents", "into": "AI/RAG"}, {"op": "delete", "path": "Nope"}])
-        assert "created AI/Agents (proposed)" in tree and "merged Coding agents into AI/RAG" in tree and "FAILED delete Nope" in tree
-        assert "AI  30 [proposed]\n  RAG  30 [proposed] — Retrieval augmented generation" in tree
-        assert "FAILED approve AI: approve is the owner's decision" in call(http, "tags", operations=[{"op": "approve", "path": "AI"}])
+        tree = call(http, "taxonomy", operations=[
+            {"op": "describe", "path": "AI/RAG", "description": "Retrieval augmented generation"},
+            {"op": "create", "path": "AI/Agents", "description": "Coding agents"},
+            {"op": "rename", "path": "AI/Agents", "name": "Coding agents"},
+            {"op": "move", "path": "AI/Coding agents", "parent": ""},
+            {"op": "merge", "path": "Coding agents", "into": "AI/RAG"},
+            {"op": "create", "path": "Robots", "description": "Robot builds"},
+            {"op": "create_facet", "name": "Use", "description": "What for", "values": [{"name": "Try", "description": "Try this"}]},
+            {"op": "delete", "path": "Nope"}, {"op": "create", "path": "Never", "description": "Not reached"}])
+        assert "create AI/Agents: ok" in tree and "merge Coding agents into AI/RAG: ok" in tree and "FAILED delete Nope" in tree and "Never" not in tree
+        assert "RAG  30" in tree and "Retrieval augmented generation" in tree and "[proposed]" in tree and "use/try" in tree
+        assert "Unknown op" in call(http, "taxonomy", operations=[{"op": "approve", "path": "AI"}])  # approving is the owner's
 
-        added = call(http, "add_item", url="https://example.com/servos", note="for the arm", tags=["Robots"])
+        asked = call(http, "intent", action="ask_user", question="Are robot kits to buy or to build?", context="It splits 6 posts",
+                     options=[{"label": "Buy", "description": "Finished kits"}, {"label": "Build", "description": "Plans and parts"}], samples=[lib["robot"][0]])
+        assert "[open] Are robot kits" in asked and "~/.local/share/smriti-memory/profile.md" in asked  # the path itself, never read here
+        number = int(asked.split("question=")[1].split()[0])
+        assert f"question={number}" in call(http, "intent")
+        assert "Not an option" in call(http, "intent", action="answer", id=number, selected=["Rent"])
+        assert "answer: Build / with kids" in call(http, "intent", action="answer", id=number, selected=["Build"], text="with kids", rule="Plans count")
+        assert "no open questions" in call(http, "intent") and "rule: Plans count" in call(http, "intent", status="answered")
+
+        added = call(http, "add_item", url="https://example.com/servos", note="for the arm", categories=["Robots"])
         assert added.startswith("added item ") and "A page about servos" in added
         item_id = int(added.split()[2].rstrip(":"))
         assert call(http, "add_item", url="https://example.com/servos").startswith(f"already held item {item_id}")
         assert call(http, "add_item").startswith("ERROR: Give a url or some text")
-        assert "changed summary, starred, primary_tag" in call(http, "edit_item", id=item_id, summary="Servo torque tables", starred=True, primary_tag="Robots")
-        assert f"{item_id} | web | Servo torque tables | Robots*" in call(http, "query", pipeline="where source:web is:starred torque | show id source summary tags")
+        assert "changed summary, starred, primary_category" in call(http, "edit_item", id=item_id, summary="Servo torque tables", starred=True, primary_category="Robots")
+        assert f"{item_id} | web | Servo torque tables | Robots*" in call(http, "query", pipeline="where source:web is:starred torque | show id source summary categories")
 
         # edit_item keeps what it replaces: undo puts the owner's note, summary and star back
         edited = call(http, "edit_item", id=item_id, note="agent note", summary="agent summary", starred=False)
@@ -594,9 +761,9 @@ def test_mcp_smoke(user, lib, session, monkeypatch):
         assert "own_text=" in call(http, "jobs", action="summarize")
         started = call(http, "runs", action="start", name="trial", strategy="groups")
         run_id = int(started.split()[0].split("=")[1])
-        assert "No tags in namespace run-" in call(http, "tags", run=run_id)
+        assert "Robots" in call(http, "taxonomy", run=run_id)  # a trial starts from the library's categories
         assert "coverage=0.0" in call(http, "runs", action="status", run=run_id) and "closed:" in call(http, "runs", action="close", run=run_id)
-        assert "PREVIEW" in call(http, "runs", action="promote", run=run_id) and f"run={run_id} trial" in call(http, "runs", action="list")
+        assert "PREVIEW" in call(http, "runs", action="promote", run=run_id) and f"run={run_id}" in call(http, "runs", action="list")
     web = session.get(Item, item_id)
     assert (web.source, web.title, web.note, web.summary_method, web.url) == ("web", "A page about servos", "for the arm", "agent", "https://example.com/servos")
 
@@ -622,18 +789,18 @@ def test_jev_reserves_its_estimate_while_the_call_runs(session, user, lib, fake,
     first is still at Jev sees the first one's estimate in the month's spend."""
     from kosha.db import SessionLocal
 
-    real, seen = fake.ask, []
+    seen = []
 
-    def slow(pairs, by):
+    def meanwhile():
+        fake.during = lambda: None
         with SessionLocal() as other:
             seen.append(jev.month_spend(other, user.id))
             with pytest.raises(jev.BudgetError, match="monthly"):
-                jev.ask(other, user.id, [(executor.Question("Is this about robots?"), 1, "robot text long enough")], "jev")
-        return real(pairs, by)
+                jev.ask(other, user.id, [(executor.Question("noul", "Is this about robots?"), 1, "robot text long enough")], "jev")
 
-    monkeypatch.setattr(fake, "ask", slow)
+    fake.during = meanwhile
     monkeypatch.setitem(DEFAULT_SETTINGS, "jev_monthly_budget_usd", 0.0061)  # room for one such call, not two
-    monkeypatch.setattr(jev.cj, "estimate", lambda pairs, layout, provider=None: Spend(usd=0.001 * len(pairs)))
+    monkeypatch.setattr(jev.cj, "estimate_uncached", lambda client, pairs, cache, layout: Spend(usd=0.001 * len(pairs), asked=len(pairs)))
     assert q(session, user, 'where from:bob | jev "Is this about robots?"')["n"] == N_ROBOT
     assert seen == [pytest.approx(0.006)]
     row = session.scalars(select(SpendLedger).where(SpendLedger.provider == "jev")).one()
@@ -648,17 +815,13 @@ def test_confirm_tokens_are_bound_to_what_they_confirm(session, user, lib, fake,
     again = q(session, user, 'all | jev "Is this about cooking?"', confirm=held["confirm"])
     assert "needs_confirm" in again["text"] and again["confirm"] != held["confirm"]
     assert "needs_confirm" not in q(session, user, 'all | jev "Is this about cooking?"', confirm=again["confirm"])["text"]
-    # promote: the same counts with a different (item, tag) pair is a different write
-    run = runs.start(session, user.id, "trial", "x")
-    t = tag(session, user, "T", 300, namespace=run.namespace, origin="agent", status="proposed")
-    session.add(ItemTag(item_id=lib["rag"][0], tag_id=t.id, namespace=run.namespace, attached_by="agent"))
-    session.commit()
-    preview = runs.promote(session, user.id, run)
-    session.execute(ItemTag.__table__.update().where(ItemTag.tag_id == t.id).values(item_id=lib["cook"][0]))
-    session.commit()
-    moved = runs.promote(session, user.id, run, preview["confirm"])
-    assert not moved["applied"] and moved["tag_rows"] == preview["tag_rows"]
-    assert runs.promote(session, user.id, run, moved["confirm"])["applied"]
+    # a scoring round: another cut-off files other items, so its token is another one
+    category(session, user, "Kitchen", "Cooking at home.")
+    monkeypatch.setattr(jev, "JEV_CONFIRM_ITEMS", 2000)
+    monkeypatch.setattr(executor, "WRITE_DIRECT_MAX", 1)
+    held = q(session, user, "where from:cy | score_labels apply")
+    owner_rules(session, user, "Kitchen", [lib["cook"][0]], "rejected")
+    assert q(session, user, "where from:cy | score_labels apply", confirm=held["confirm"])["batch_id"] is None
 
 
 def test_save_view_does_not_replace_a_view_without_confirm(session, user, lib):
@@ -684,89 +847,34 @@ def test_pipeline_text_is_capped_and_answer_tests_are_linear(session, user, lib,
     assert q(session, user, "@r | where p:>=.9")["n"] == N_RAG and q(session, user, "@r | where p:0.05..0.5")["n"] == N_ROBOT + N_COOK - 1
 
 
-def test_mcp_tag_changes_on_the_owners_work_need_confirm_and_can_be_undone(session, user, lib):
+def test_mcp_changes_to_the_owners_categories_need_confirm(session, user, lib):
     from kosha import mcp_server
-    from kosha.api.items import undo_batch
 
-    a, b = lib["rag"][0], lib["rag"][1]
-    real = tag(session, user, "Real", 400)  # made and approved by the owner
-    child = tag(session, user, "Child", 401, real, origin="agent", status="proposed")
-    mine = tag(session, user, "Mine", 402, origin="agent", status="proposed")
-    session.add_all([ItemTag(item_id=a, tag_id=real.id, role="primary"), ItemTag(item_id=b, tag_id=real.id, removed_by_user=True),
-                     ItemTag(item_id=b, tag_id=child.id, attached_by="agent", confidence=0.9),
-                     ItemTag(item_id=a, tag_id=mine.id, attached_by="agent"), ItemTag(item_id=b, tag_id=mine.id, attached_by="agent")])
-    session.commit()
-    real_id, child_id, mine_id = real.id, child.id, mine.id
-    op = lambda **kw: mcp_server._tag_op(session, user, "main", kw)  # noqa: E731
-    batch = lambda reply: int(reply.split("batch=")[1].split()[0])  # noqa: E731
-    with pytest.raises(ValueError, match="owner's decision"):
-        op(op="approve", path="Mine")
+    a = lib["rag"][0]
+    category(session, user, "Real/Child", status="proposed", origin="agent")
+    session.execute(Category.__table__.update().where(Category.name == "Real").values(status="approved", origin="human"))
+    category(session, user, "Mine", status="proposed", origin="agent")
+    owner_rules(session, user, "Real", [a])
+    op = lambda run=None, **kw: mcp_server._taxonomy_op(session, user, run, kw)  # noqa: E731
+    names = lambda run=None: {tree_of(session, user, run).path(s) for s in tree_of(session, user, run).categories}  # noqa: E731
 
-    # the owner's tag: a preview with counts and paths, nothing changed, and a token that fits only this operation
-    held = op(op="delete", path="Real", recursive=True)
-    assert held.startswith("PREVIEW delete Real") and "by_hand=1 removed_by_owner=1" in held and "Real, Real/Child" in held
+    # the owner's category: a preview with counts, nothing changed, and a token that fits only this operation
+    held = op(op="rename", path="Real", name="Fake")
+    assert held.startswith("PREVIEW rename Real") and "1 of them made or approved by the owner, and 1 posts" in held
     token = held.split('"confirm": "')[1].split('"')[0]
-    assert session.get(Tag, real_id) is not None
-    assert op(op="rename", path="Real", name="Fake", confirm=token).startswith("PREVIEW rename")
-    done = op(op="delete", path="Real", recursive=True, confirm=token)
-    session.expire_all()
-    assert done.startswith("deleted Real batch=") and session.get(Tag, real_id) is None and not rows_of(session, child_id)
-    undo_batch(session, user.id, batch(done))
-    session.expire_all()
-    assert session.get(Tag, child_id).parent_id == real_id and rows_of(session, child_id)[b].confidence == 0.9
-    assert (rows_of(session, real_id)[a].role, rows_of(session, real_id)[a].attached_by, rows_of(session, real_id)[b].removed_by_user) == ("primary", "human", True)
-
-    # the agent's own tag: applied at once; merging never brings back a tag the owner removed
-    merged = op(op="merge", path="Mine", into="Real/Child")
-    assert merged.startswith("merged Mine into Real/Child batch=") and set(rows_of(session, child_id)) == {a, b}
-    op(op="create", path="Mine")
-    session.add(ItemTag(item_id=b, tag_id=writes.find_tag(session, user.id, "main", "Mine").id, attached_by="agent"))
-    session.commit()
-    op(op="merge", path="Mine", into="Real")
-    session.expire_all()
-    assert rows_of(session, real_id)[b].removed_by_user and writes.find_tag(session, user.id, "main", "Mine") is None
-    undo_batch(session, user.id, batch(merged))
-    session.expire_all()
-    assert session.get(Tag, mine_id).name == "Mine" and set(rows_of(session, mine_id)) == {a, b} and set(rows_of(session, child_id)) == {b}
-    # rename, describe and create are undone as well
-    renamed = op(op="rename", path="Mine", name="Yours")
-    made = op(op="create", path="New/Leaf")
-    undo_batch(session, user.id, batch(renamed))
-    undo_batch(session, user.id, batch(made))
-    session.expire_all()
-    assert session.get(Tag, mine_id).name == "Mine" and writes.find_tag(session, user.id, "main", "New") is None
-
-
-def test_undo_of_agent_tag_changes_keeps_later_tags_and_approved_agent_tags_need_confirm(session, user, lib):
-    from fastapi import HTTPException
-
-    from kosha import mcp_server
-    from kosha.api.items import undo_batch
-
-    old = tag(session, user, "Old", 410)
-    tag(session, user, "New", 411)
-    tag(session, user, "Mine", 412, old, origin="agent", status="proposed")
-    session.commit()
-    op = lambda **kw: mcp_server._tag_op(session, user, "main", kw)  # noqa: E731
-    batch = lambda reply: int(reply.split("batch=")[1].split()[0])  # noqa: E731
-    # a tag added beneath a moved tag afterwards follows it back
-    moved = op(op="move", path="Old/Mine", parent="New")
-    tag(session, user, "Later", 413, session.get(Tag, 412))
-    session.commit()
-    undo_batch(session, user.id, batch(moved))
-    session.expire_all()
-    assert (str(session.get(Tag, 412).path), str(session.get(Tag, 413).path)) == ("410.412", "410.412.413")
-    # a tag added beneath a created tag afterwards is not deleted with it
-    made = op(op="create", path="Fresh")
-    tag(session, user, "Kid", 414, writes.find_tag(session, user.id, "main", "Fresh"))
-    session.commit()
-    with pytest.raises(HTTPException) as refused:
-        undo_batch(session, user.id, batch(made))
-    assert refused.value.status_code == 409 and session.get(Tag, 414) is not None
-    # an agent-made tag the owner approved is the owner's
-    session.get(Tag, 412).status = "approved"
-    session.commit()
-    assert op(op="rename", path="Old/Mine", name="Yours").startswith("PREVIEW rename")
+    session.rollback()
+    assert op(op="describe", path="Real", description="Else", confirm=token).startswith("PREVIEW")
+    session.rollback()
+    assert op(op="rename", path="Real", name="Fake", confirm=token) == "rename Real: ok" and names() == {"Fake", "Fake/Child", "Mine"}
+    # the agent's own is changed at once, until the owner pins something there
+    assert op(op="rename", path="Mine", name="Yours") == "rename Mine: ok"
+    owner_rules(session, user, "Yours", [a])
+    assert op(op="delete", path="Yours").startswith("PREVIEW")
+    session.rollback()
+    # in a trial everything applies at once, and the library does not move
+    trial = runs.start(session, user.id, "trial", "x").id
+    assert op(trial, op="move", path="Yours", parent="Fake") == "move Yours: ok"
+    assert names(trial) == {"Fake", "Fake/Child", "Fake/Yours"} and names() == {"Fake", "Fake/Child", "Yours"}
 
 
 def test_rerank_stage_and_similar_default(session, user, lib, monkeypatch):

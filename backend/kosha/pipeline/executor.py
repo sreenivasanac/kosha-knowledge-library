@@ -1,33 +1,42 @@
 """Runs a pipeline (SEARCH_DESIGN.md section E).
 
     where from:a,b | grep ~retriev | semantic "retrieval augmented generation" | head 200
-      | jev "about RAG / retrieval-augmented generation?" >= 0.9 | tag "AI/RAG"
+      | jev "about RAG / retrieval-augmented generation?" >= 0.9 | label "AI/RAG"
 
 Three rules: a stage only sees the set that came in; the response holds counts
-and only what `show` asks for; a write is the last stage and follows the
-preview rules in `writes.py`. All work happens here, on the server.
+and only what `show` asks for; a write is the last stage, and one that covers
+more than WRITE_DIRECT_MAX items is previewed first and applied only with a
+confirm token issued for exactly that write on exactly that set. All work
+happens here, on the server. Categories and facets are read and written in one
+organization run: the active one, or the trial the caller names.
 """
+import base64
 import difflib
 import math
 import random
 import re
 import statistics
+import tempfile
 import time
-from dataclasses import dataclass, field
+from collections import Counter
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import numpy as np
-from constella import Label, Question, assign, group, shortlist, tree_hints
-from constella.groups import choose_k
-from constella.loop import label_question
+from constella import core
+from constella.core.groups import choose_k
+from constella.providers import Question
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
-from kosha import demo, jev
-from kosha.config import DEFAULT_NAMESPACE, PIPELINE_MAX_CHARS
-from kosha.items_query import STABLE_ORDER
-from kosha.models import Item, ItemEmbedding, LabelRun, ResultSet, SavedView
-from kosha.pipeline import writes
+from kosha import demo, jev, llm, trace_store
+from kosha import taxonomy_service as taxonomy
+from kosha.config import CONFIRM_TTL_S, DECIDERS, DEFAULT_DECIDER, DEFAULT_SECONDARY_ACCEPT_CUTOFF, PIPELINE_MAX_CHARS, WRITE_DIRECT_MAX, get_settings
+from kosha.confirm import confirm_ok, confirm_token, digest_of
+from kosha.items_query import DISPOSITIONS, STABLE_ORDER, disposition
+from kosha.models import Item, ItemEmbedding, OrganizationRun, ResultSet, SavedView
+from kosha.pipeline import enrichment, writes
 from kosha.pipeline.parser import Stage, Tok, number, split
 from kosha.prefs import load_settings
 from kosha.search import engine
@@ -45,7 +54,7 @@ SAMPLE_SEED = 0  # `sample` without a seed repeats, so a confirmed write sees th
 DEFAULT_ROWS = 5  # rows shown when the pipeline has no `show`
 DEFAULT_ROW_FIELDS = ("id", "author", "date", "text:60")
 SHOW_MAX_ROWS = 300  # rows fetched for `show`; the token cap cuts sooner
-SHOW_DEFAULT_CHARS = {"summary": 100, "body": 100, "body_en": 100, "media": 150, "text": 60, "title": 60, "url": 80, "tags": 60, "folder": 40, "domain": 40}
+SHOW_DEFAULT_CHARS = {"summary": 100, "body": 100, "body_en": 100, "media": 150, "text": 60, "title": 60, "url": 80, "categories": 80, "facets": 80, "agent_note": 100, "folder": 40, "domain": 40}
 PREVIEW_SAMPLES = 5
 COUNT_DEFAULT_TOP = 20
 TERMS_DEFAULT_TOP = 15
@@ -54,23 +63,35 @@ TERMS_WEIGHTS = "bc"  # body and quoted text/links: author names (A) would only 
 TERMS_LIBRARY_TTL_S = 600
 GROUPS_DEFAULT_K = 12  # about 80 tokens a group, so 12 fit the response cap
 GROUPS_MAX_K = 40
-GROUP_SAMPLE_CHARS = 60
+GROUP_CARD_FIELDS = ("author", "domain")  # counted on each group's card
+FULL_ITEMS = 3  # items `show full` and `explore` open when no number is given
+FULL_MAX_TOKENS = 8000  # the response cap when items are read in full
+DESCRIBE_MAX_USD = 0.25  # what one `enrich describe` may spend unless `max` says less or more
+DESCRIBE_BATCH = 20  # items to a request
+NOTE_MAX_CHARS = 300  # of the agent's own one-line note on an item
 SHORTLIST_LABELS = 8  # Jev's best label was among the 8 nearest for 96.6% of items (Constella v4)
 ANSWER_BANDS = (0.2, 0.5, 0.8, 0.9)
-COUNT_DIMS = ("author", "domain", "tag", "folder", "month", "year", "source", "type", "lang")
+COUNT_DIMS = ("author", "domain", "category", "facet", "state", "origin", "folder", "month", "year", "source", "type", "lang")
+CRITERION_VECTORS_MAX = 5000
+FULL_FIELD_CHARS = 500
+FIT_LEVELS = ("Not about this at all.", "Touches on it in passing.", "Mostly about it.", "Exactly what the definition describes.")
+SCORE_KINDS = ("noul", "choice", "score")  # yes/no for each category, one "which one?", or a four-level fit
 STAT_FIELDS = {"likes": "likes", "views": "views", "reposts": "reposts", "replies": "replies",
                "duration": "duration_s", "len": "char_length(coalesce(body, ''))"}
-SHOW_FIELDS = ("id", "author", "date", "source", "summary", "body", "body_en", "media", "text", "title", "tags", "folder",
-               "domain", "url", "score")
-WRITE_STAGES = ("tag", "untag", "roles", "list", "save", *writes.STATE_WRITES)
+SHOW_FIELDS = ("id", "author", "date", "source", "summary", "body", "body_en", "media", "text", "title", "categories", "facets",
+               "state", "agent_note", "folder", "domain", "url", "score")
+WRITE_STAGES = ("label", "unlabel", "facet", "unfacet", "enrich", "list", "save", *writes.STATE_WRITES)
 NAME_RE = r"[A-Za-z_][\w.-]*"
 
 GRAMMAR = """\
 PIPELINE: stages joined by " | ". Start with `where <filter>`, `@name` (a saved set) or `all`.
 A stage sees only the set that came in. Item text never comes back unless `show` asks for it.
 
-FILTER (in `where`): from:a,b  #tag/path  is:untagged|starred|unread|thin  type:video  has:link
-  domain:github.com  folder:"Name"  saved:2026-03..  posted:30d..  likes:>100  lang:en  tags:0
+FILTER (in `where`): from:a,b  category:"AI/RAG" (and everything inside it)  =category:"AI" (that one only)
+  facet:format/tutorial (values of one facet are OR, two facets are AND)  state:placed|facet_only|unplaced|unscored|skipped
+  state:uncategorized (= unplaced or unscored)  origin:human|agent|classifier|import (who filed it)  conf:<0.9
+  is:starred|unread|thin  source:x|linkedin|web  type:video  has:link  domain:github.com  folder:"Name"
+  saved:2026-03..  posted:30d..  likes:>100  lang:en
   word "a phrase" prefix* ~fuzzy /regex/  in:title,body word   -negated  (a OR b)  @set
   after a jev stage: p:>=0.9  p:0.5..0.8  (any answer name)
 
@@ -79,33 +100,46 @@ NARROW/RANK  where <filter> | grep [-v] word ~fuzzy /re/ [in:title,body] | seman
   rerank [voyage|jev] ["text"] [top N]  (paid, about $0.0005 with voyage: a second reader reorders the first 50 of the set
   by how well each item answers the text; without "text", the text of the hybrid/semantic stage before it. Use after
   `hybrid ... | head 50` for long or project-style questions. voyage is the default; jev reads literally, so not for misspelled text)
-  sort <saved|posted|likes|views|len|score|p> [asc] | head N | tail N | skip N | sample N [seed]
-JUDGE (paid, cached; Jev reads the first 2,000 characters of each item, literally: ask a full question
+  sort <saved|posted|likes|views|len|score|conf|p> [asc] | head N | tail N | skip N | sample N [seed]
+JUDGE (paid, cached; the model reads the first 2,000 characters of each item, literally: ask a full question
   that says what counts. A fragment scores near 0.5 for everything. 0.8 is the tested cut-off.)
   jev "yes/no question, spelled out" [>= p] [as name]      attaches p (0..1); >= keeps only those
   jev score "question" ["level0;level1;level2;level3"] [>= p] [as name]   4-level usefulness, 0..1
-  score_labels [#subtree] [>= p] [apply]   each item against its 8 nearest tags; apply writes them
+  score_labels [scope "A/B"] [targets categories|facets|all] [shortlist N|all] [kind noul|choice|score]
+    [provider fastino|gemini|typesafe|openai] [>= p] [apply]
+    each item against its N (8) nearest categories and every facet value. kind noul asks yes/no for each, choice asks which one
+    or none, score asks how well each fits. Without `apply` it only reports; with it the answers are filed (origin:classifier).
+    Asked before = free, so change >= p and run it again for $0. What the owner or you filed stays.
 COMBINE      union @a | intersect @a | except @a
-SUMMARISE    count | count by author|domain|tag|folder|month|year|source|type|lang [top N]
+SUMMARISE    count | count by author|domain|category|facet|state|origin|folder|month|year|source|type|lang [top N]
   stats [likes|views|len|duration|p] | terms [N] (stems distinctive to this set)
-  groups [k] [as prefix] (embedding groups saved as @prefix1.. with size, cohesion, 3 samples)
-SHOW         show id author date summary:80 body:200 title tags folder domain url score p
+  groups [k] [as prefix] [viz] (embedding groups saved as @prefix1.. with a card each: size, tightness, terms, top authors and
+  domains, closest category, typical and edge samples; viz adds a map as a picture)
+SHOW         show id author date summary:80 body:200 title categories facets state folder domain url agent_note score p
+             (categories: * main, ! pinned by the owner)
              also media:300 (what the pictures and videos say), body_en:500 (the English translation of a post in another language)
+  show full | explore [N]   the first N (3) items whole: text, media, links, evidence, notes, filing
 SAVE         as @name   (7 days from last use)
 WRITE (last stage; over 25 items returns a preview and confirm token: call again with it)
-  tag "A/B" [role primary|secondary|other|auto] | untag "A/B" | roles auto | star | unstar | read
-  unread | archive | unarchive | list "name" | save view "name" (an existing name: preview, then confirm)
+  label "A/B" [role primary|secondary] [describe "one line"]   (describe is needed for a new category) | unlabel "A/B"
+  facet "format/tutorial" | unfacet "format/tutorial"
+  star | unstar | read | unread | archive | unarchive | list "name" | save view "name" (an existing name: preview, then confirm)
+ENRICH (last stage) gives thin items more to be judged by:
+  enrich fetch                              title and description of their links (free)
+  enrich describe [max USD] [batch N]       one line each from a chat model: first the most it could cost and a confirm token
+  enrich annotate "note"                    your own note on every item of the set ("" takes it off)
 
 EXAMPLES
   all | count by author top 30
-  where from:a,b,c | grep ~retriev | semantic "retrieval augmented generation" | head 200 | jev "about RAG / retrieval-augmented generation?" >= 0.9 | tag "AI/RAG"
-  where is:untagged | groups 12 as u            then: @u3 | groups 6 as u3.
+  where from:a,b,c | grep ~retriev | semantic "retrieval augmented generation" | head 200 | jev "about RAG / retrieval-augmented generation?" >= 0.9 | label "AI/RAG"
+  where state:uncategorized | groups 12 as u    then: @u3 | groups 6 as u3.
   @u3 | terms 12                                then: all | grep retriev* | except @u3 | sample 8 | show id text:60
   all | hybrid "which posts explain how to evaluate a retrieval pipeline" | head 50 | rerank voyage top 10 | show id summary:120 score
   all | semantic "vector databases" top 300 | jev "Is this about vector databases or embedding search?" as vdb | as @vdb
   @vdb | where vdb:0.5..0.8 | sample 12 | show id summary:90 vdb
-  @vdb | where vdb:>=0.8 | tag "AI/Vector search"      (preview) then the same call with confirm="c_..."
-  where id:1234 | show author date body:2000 url tags
+  @vdb | where vdb:>=0.8 | label "AI/Vector search"    (preview) then the same call with confirm="c_..."
+  where state:unscored | score_labels                  then: the same with `apply`
+  where id:1234 | explore
 """
 
 
@@ -119,8 +153,8 @@ class Ctx:
     user_id: int
     text: str
     confirm: str | None = None
-    run: LabelRun | None = None
-    namespace: str = DEFAULT_NAMESPACE
+    run: OrganizationRun | None = None  # the run the caller named: its budget and trace apply
+    run_id: int = 0  # whose categories and facets are read and written: that run's, or the active one's
     ids: list[int] = field(default_factory=list)
     scores: dict[int, float] = field(default_factory=dict)  # the last ranking score
     answers: dict[str, dict[int, float]] = field(default_factory=dict)  # Jev answers by name
@@ -139,6 +173,13 @@ class Ctx:
     source_query: str | None = None  # canonical filter of a `where` source, for `save view`
     stages: list[Stage] = field(default_factory=list)
     set_prefix: str = ""  # put before the name of every set this pipeline saves (Ask: "ask.")
+    max_tokens: int = RESPONSE_MAX_TOKENS
+    image: str | None = None  # base64 PNG of `groups ... viz`
+    snippets: dict[str, str] = field(default_factory=dict)  # samples for the run's trace page
+
+    def tree(self) -> taxonomy.Loaded:
+        """The run's categories and facets, read fresh: a write stage may just have changed them."""
+        return taxonomy.load(self.session, self.session.get(OrganizationRun, self.run_id))
 
 
 def _in_set(ids: list[int]):
@@ -155,7 +196,7 @@ def _filter(arg: str, offset: int):
 
 def _conditions(ctx: Ctx, query, offset: int) -> list:
     try:
-        return compile_filter(ctx.session, ctx.user_id, query, namespace=ctx.namespace, set_prefix=ctx.set_prefix)
+        return compile_filter(ctx.session, ctx.user_id, query, run_id=ctx.run_id, set_prefix=ctx.set_prefix)
     except QueryError as exc:
         raise QueryError(exc.message, exc.position + offset) from None
 
@@ -298,7 +339,7 @@ def s_where(ctx: Ctx, stage: Stage, source: bool = False):
     where = _conditions(ctx, query, stage.arg_pos)
     if source:
         sort = query.sort if query.sort and query.sort[0] not in ("relevance", "random") else None
-        ctx.ids = list(ctx.session.scalars(select(Item.id).where(*where).order_by(*(order_by(sort) if sort else STABLE_ORDER))))
+        ctx.ids = list(ctx.session.scalars(select(Item.id).where(*where).order_by(*(order_by(sort, ctx.run_id) if sort else STABLE_ORDER))))
         ctx.source_query = to_string(query)
     elif rest.strip():
         _keep(ctx, set(ctx.session.scalars(select(Item.id).where(*where, _in_set(ctx.ids)))))
@@ -449,7 +490,7 @@ def s_sort(ctx: Ctx, stage: Stage):
     elif key == "random":
         random.Random(SAMPLE_SEED).shuffle(ctx.ids)
     elif key in SORT_KEYS:
-        ctx.ids = list(ctx.session.scalars(select(Item.id).where(_in_set(ctx.ids)).order_by(*order_by((key, descending)))))
+        ctx.ids = list(ctx.session.scalars(select(Item.id).where(_in_set(ctx.ids)).order_by(*order_by((key, descending), ctx.run_id))))
     else:
         options = [k for k in SORT_KEYS if k != "relevance"] + ["score", *ctx.answers]
         raise QueryError(f'Unknown sort "{key}". Use one of: {", ".join(options)}', toks[0].pos)
@@ -507,25 +548,31 @@ def s_except(ctx: Ctx, stage: Stage):
 
 
 # --- Judging ----------------------------------------------------------------
-def _ask(ctx: Ctx, stage: Stage, pairs: list, operation: str) -> list | None:
+def _ask(ctx: Ctx, stage: Stage, pairs: list, operation: str) -> tuple | None:
     """Estimate, check the budgets, then ask. Returns the answers, or None
     when the call stopped to ask for a confirm token (nothing spent)."""
+    return _pay(ctx, stage, lambda: jev.estimate(ctx.user_id, pairs),
+                lambda est: jev.ask(ctx.session, ctx.user_id, pairs, operation, ctx.run, est))
+
+
+def _pay(ctx: Ctx, stage: Stage, estimate, ask) -> tuple | None:
+    """`estimate()` then `ask(estimate)`, which returns (result, Spend). Gives back the result and a note for the stage line."""
     try:
-        est = jev.estimate(ctx.session, ctx.user_id, pairs)
-    except jev.cj.JevError as exc:  # no Fastino key on this server: nothing was asked
+        est = estimate()
+    except jev.cj.JevError as exc:  # no key for the provider on this server: nothing was asked
         raise ServiceUnavailable(f"{stage.name}: Jev is not available on this server ({exc})", stage.pos) from None
     if est.to_ask > jev.JEV_CONFIRM_ITEMS:
         # Bound to the pipeline, to how many questions are new and to the estimate shown:
         # if the set or the cache changed since the preview, the token no longer fits.
-        digest = writes.digest_of("spend", ctx.text, est.to_ask, f"{est.usd:.4f}")
-        if not writes.confirm_ok(ctx.user_id, digest, ctx.confirm):
-            ctx.confirm_out, ctx.halted = writes.confirm_token(ctx.user_id, digest), True
+        digest = digest_of("spend", ctx.text, est.to_ask, f"{est.usd:.4f}")
+        if not confirm_ok(ctx.user_id, digest, ctx.confirm):
+            ctx.confirm_out, ctx.halted = confirm_token(ctx.user_id, digest), True
             ctx.out.append(f"needs_confirm: {stage.name} would ask Jev {est.to_ask} new questions, est=${est.usd:.4f}. "
                            f'Nothing spent. Call again with confirm="{ctx.confirm_out}".')
             return None
         ctx.confirm_used = True
     try:
-        answers, spend = jev.ask(ctx.session, ctx.user_id, pairs, operation, ctx.run, estimate_usd=est.usd)
+        answers, spend = ask(est)
     except jev.cj.JevError as exc:
         # Requests that got through before the failure were billed and their
         # answers are cached; `jev.ask` left that money in the ledger.
@@ -561,7 +608,8 @@ def s_jev(ctx: Ctx, stage: Stage):
             raise QueryError("A score takes 2 to 10 levels, low to high, separated by ;", toks[1].pos)
     opts = _options(stage, rest, {">=": _threshold, "as": _alias})
     alias = opts.get("as", "p")
-    question = Question(toks[0].text.strip(), levels=levels if is_score else ())
+    wanted = toks[0].text.strip()
+    question = Question("score", wanted, levels=levels) if is_score else Question("noul", wanted)
     texts = jev.item_texts(ctx.session, ctx.user_id, ctx.ids)
     skipped = len(ctx.ids) - len(texts)  # too little text to judge; they carry no answer
     asked = _ask(ctx, stage, [(question, i, texts[i]) for i in ctx.ids if i in texts], "jev")
@@ -585,80 +633,148 @@ def _vectors(ctx: Ctx, ids: list[int]) -> tuple[list[int], np.ndarray]:
     return have, np.array([rows[i] for i in have], dtype=np.float32).reshape(len(have), -1)
 
 
-def s_score_labels(ctx: Ctx, stage: Stage):
-    """Constella's label round over the tags of this namespace: each item is
-    asked about its nearest labels, and the assignment rule picks primary,
-    secondary and others. Uses Kosha's one request layout and answer cache,
-    so it shares answers with `jev` stages instead of Constella's own loop."""
-    toks = stage.toks()
-    subtree = toks.pop(0) if toks and toks[0].text.startswith("#") else None
-    apply = bool(toks) and toks[-1].text.lower() == "apply" and not toks[-1].quoted
-    accept = _options(stage, toks[:-1] if apply else toks, {">=": _threshold}).get(">=", jev.DEFAULT_THRESHOLD)
-    paths = writes.tag_paths(ctx.session, ctx.user_id, ctx.namespace)
-    root = None
-    if subtree:
-        root = writes.find_tag(ctx.session, ctx.user_id, ctx.namespace, subtree.text)
-        if root is None:
-            raise QueryError(f"No tag at {subtree.text} in namespace {ctx.namespace}", subtree.pos)
-    # A parent without a definition is a container for its children, not a label
-    # to ask about: its bare name ("AI") would pass for most of the library.
-    containers = {tag.parent_id for tag, _ in paths.values() if tag.parent_id is not None}
-    labels = [Label(str(tag.id), path, tag.description or tag.name) for tag, path in paths.values()
-              if tag.status in ("approved", "proposed") and (tag.description or tag.id not in containers)
-              and (root is None or str(tag.path) == str(root.path) or str(tag.path).startswith(f"{root.path}."))]
-    if not labels:
-        raise QueryError(f"No approved or proposed tags to score against in namespace {ctx.namespace}", stage.pos)
-    ids, vectors = _vectors(ctx, ctx.ids)
-    texts = jev.item_texts(ctx.session, ctx.user_id, ids)
-    keep = [n for n, i in enumerate(ids) if i in texts]
-    ids, vectors = [ids[n] for n in keep], vectors[keep]
-    if not ids:
-        ctx.out.append("score_labels: no item in the set has both an embedding and text")
-        return None
-    try:
+def _one_of(*allowed: str):
+    def convert(tok: Tok) -> str:
+        if tok.text.lower() not in allowed:
+            raise QueryError(f'"{tok.text}" is not one of: {", ".join(allowed)}', tok.pos)
+        return tok.text.lower()
+    return convert
+
+
+def _shortlist_size(tok: Tok) -> int | None:
+    return None if tok.text.lower() == "all" else number(tok, int, 1)
+
+
+_criterion_vectors: dict[str, list[float]] = {}  # text of a category -> its vector: descriptions change rarely, and each costs
+
+
+def _embed_criteria(ctx: Ctx, criteria: list[core.Criterion]) -> np.ndarray:
+    """A vector for each category, from its path and description. Raises EmbeddingError."""
+    texts = [f"{c.path_or_slug}: {c.description}" for c in criteria]
+    found = {t: _criterion_vectors[t] for t in texts if t in _criterion_vectors}
+    if missing := [t for t in dict.fromkeys(texts) if t not in found]:
         check_cap(ctx.session, ctx.user_id)
-        label_vectors, tokens = embed_texts([f"{label.path}: {label.definition}" for label in labels], QUERY_MODEL, "query")
-    except EmbeddingError as exc:
-        raise QueryError(f"score_labels cannot embed the tag definitions: {exc}", stage.pos) from None
-    record_spend(ctx.session, ctx.user_id, QUERY_MODEL, "embed_labels", tokens, labels=len(labels))
-    questions = [label_question(label) for label in labels]
-    nearest = shortlist(vectors, np.array(label_vectors, dtype=np.float32), SHORTLIST_LABELS)
-    pairs = [(questions[j], item_id, texts[item_id]) for row, item_id in enumerate(ids) for j in nearest[row]]
-    cells = [(item_id, labels[j].id) for row, item_id in enumerate(ids) for j in nearest[row]]
-    asked = _ask(ctx, stage, pairs, "score_labels")
+        vectors, tokens = embed_texts(missing, QUERY_MODEL, "query")
+        record_spend(ctx.session, ctx.user_id, QUERY_MODEL, "embed_labels", tokens, labels=len(missing), **({"run_id": ctx.run.id} if ctx.run else {}))
+        found |= dict(zip(missing, vectors))
+        if len(_criterion_vectors) > CRITERION_VECTORS_MAX:
+            _criterion_vectors.clear()
+        _criterion_vectors.update(found)
+    return np.array([found[t] for t in texts], dtype=np.float32)
+
+
+def _score(ctx: Ctx, stage: Stage, items: list, tree: taxonomy.Loaded, criteria: list, wanted: dict, kind: str, client) -> tuple | None:
+    """Ask about each item's candidates. Returns (constella's ScoreRun, note), or None when it stopped for a confirm token."""
+    if kind != "score":
+        return _pay(ctx, stage, lambda: jev.estimate_score(ctx.user_id, items, tree.core, kind=kind, shortlist=wanted, client=client),
+                    lambda est: (lambda run: (run, run.spend))(jev.score(
+                        ctx.session, ctx.user_id, items, tree.core, "score_labels", kind=kind, shortlist=wanted, run=ctx.run, client=client, expected=est)))
+    # Constella's scoring round asks yes/no or "which one"; a graded fit goes through the same cache and the same request layout.
+    named = {c.target_stable_id: Question("score", f'How well does this item fit "{c.path_or_slug}"? Definition: {c.description}',
+                                          levels=FIT_LEVELS) for c in criteria}
+    texts = {i.id: core.scoring_text(i) for i in items}
+    pairs = [(named[sid], i.id, texts[i.id]) for i in items for sid in wanted[i.id]]
+    asked = _pay(ctx, stage, lambda: jev.estimate(ctx.user_id, pairs, "item", client),
+                 lambda est: jev.ask(ctx.session, ctx.user_id, pairs, "score_labels", ctx.run, est, "item", client))
     if asked is None:
         return None
     answers, note = asked
-    path_of = {label.id: label.path for label in labels}
-    scores: dict = {i: {} for i in ids}
-    for (item_id, label_id), answer in zip(cells, answers):
-        scores[item_id][label_id] = answer.value
-    # A label and its own ancestor never both count: where both pass, the deeper one wins.
-    for by_label in scores.values():
-        passed = [lid for lid, p in by_label.items() if p >= accept]
-        for lid in passed:
-            if any(path_of[other].startswith(path_of[lid] + "/") for other in passed):
-                del by_label[lid]
-    assignments = assign(scores, accept)
-    placed = [a for a in assignments.values() if not a.pending]
-    hints = tree_hints(assignments, labels)
-    sizes = sorted(hints["sizes"].items(), key=lambda kv: -kv[1])
-    ctx.out.append(f"score_labels >= {accept}: placed {len(placed)} of {len(ids)}, "
-                   f"with a second label {sum(1 for a in placed if a.secondary)}, pending {len(ids) - len(placed)}, "
-                   f"labels {len(labels)} (empty {len(hints['empty'])})")
-    ctx.out += [f"  {path_of[lid]}  {n}" for lid, n in sizes[:10] if n]
-    ctx.out += [f"  too broad: {path_of[lid]} holds {share:.0%}" for lid, share in hints["broad"]]
-    ctx.out += [f"  overlap: {path_of[a]} / {path_of[b]} share {shared}" for a, b, shared, _ in hints["overlap"][:5]]
-    ctx.answers["p"], ctx.last_alias = {i: round(a.primary[1], 4) for i, a in assignments.items() if a.primary}, "p"
-    if apply:
-        plan = [(a.item_id, int(label_id), role, round(p, 4)) for a in placed
-                for role, (label_id, p) in (("primary", a.primary), *((("secondary", a.secondary),) if a.secondary else ()),
-                                            *(("other", o) for o in a.others))]
-        target = sorted({p[0] for p in plan})
-        if _gate(ctx, stage, target, f"{len(plan)} tag rows on {len(target)} items"):
-            counts, ctx.batch_id = writes.apply_tags(ctx.session, ctx.user_id, ctx.namespace, plan)
-            ctx.out.append(_done("score_labels apply", counts, ctx.batch_id))
-    return note
+    run = jev.cj.ScoreRun(scores={i: {} for i in texts}, classification_hashes={i: core.text_hash(t) for i, t in texts.items()})
+    for (_, item_id, _), sid, answer in zip(pairs, (sid for i in items for sid in wanted[i.id]), answers):
+        run.scores[item_id][sid] = answer.value
+    return run, note
+
+
+def s_score_labels(ctx: Ctx, stage: Stage):
+    """One classification round over the run's categories and facets. The
+    answers come from the cache or the provider; `core.assign` then turns them
+    into a filing, with everything the owner, an agent or an import filed kept.
+    The report is what `apply` would write, because both run the same code."""
+    toks = stage.toks()
+    apply = bool(toks) and toks[-1].text.lower() == "apply" and not toks[-1].quoted
+    opts = _options(stage, toks[:-1] if apply else toks, {
+        ">=": _threshold, "scope": lambda t: t, "targets": _one_of("categories", "facets", "all"), "shortlist": _shortlist_size,
+        "kind": _one_of(*SCORE_KINDS), "provider": _one_of(*DECIDERS)})
+    accept, kind = opts.get(">=", jev.DEFAULT_THRESHOLD), opts.get("kind", "noul")
+    tree, within = ctx.tree(), None
+    if "scope" in opts:
+        top = tree.find(opts["scope"].text)
+        if top is None:
+            raise QueryError(f"No category at {opts['scope'].text}", opts["scope"].pos)
+        within = [s for s in tree.categories if s == str(top.stable_id) or str(top.stable_id) in tree.core.tree.ancestors_of(s)]
+    targets = opts.get("targets", "categories" if within else "all")
+    criteria = tree.core.to_criteria("scorable" if targets == "all" else targets, within if targets != "facets" else None)
+    if not criteria:
+        raise QueryError("Nothing to score against: this run has no category or facet that may be asked about. Create some first.", stage.pos)
+    items = jev.scored_items(ctx.session, ctx.user_id, ctx.ids)
+    thin, no_vector = len(ctx.ids) - len(items), 0
+    categories = [c for c in criteria if c.kind == "category"]
+    size = opts.get("shortlist", SHORTLIST_LABELS)
+    if size is None or size >= len(categories):
+        wanted = {i.id: [c.target_stable_id for c in criteria] for i in items}
+    else:
+        ids, vectors = _vectors(ctx, [int(i.id) for i in items])
+        no_vector = len(items) - len(ids)
+        held = set(map(str, ids))
+        items = [i for i in items if i.id in held]
+        try:
+            near = core.shortlist_criteria([str(i) for i in ids], vectors, categories, _embed_criteria(ctx, categories), size) if ids else {}
+        except EmbeddingError as exc:
+            raise QueryError(f"score_labels cannot embed the category descriptions: {exc}. `shortlist all` needs no embeddings.", stage.pos) from None
+        values = [c.target_stable_id for c in criteria if c.kind == "facet_value"]
+        wanted = {i: [*sids, *values] for i, sids in near.items()}
+    if not items:
+        ctx.out.append("score_labels: no item in the set has enough text" + (" and an embedding (jobs: embed)" if no_vector else ""))
+        return None
+    try:
+        client = jev.get_client(opts.get("provider", DEFAULT_DECIDER))
+        asked = _score(ctx, stage, items, tree, criteria, wanted, kind, client)
+    except jev.cj.JevError as exc:
+        raise ServiceUnavailable(f"score_labels: {exc}", stage.pos) from None
+    except ValueError as exc:  # e.g. more categories than one "which one?" question can hold
+        raise QueryError(f"score_labels: {exc}", stage.pos) from None
+    if asked is None:
+        return None
+    scored, note = asked
+    # An item with an unanswered question keeps what it has; asking again retries only that question.
+    read = [int(i.id) for i in items if i.id not in {*scored.failed_ids, *scored.withheld_ids}]
+
+    taxonomy.lock_tree(ctx.session, ctx.user_id)
+    before = taxonomy.snapshot(ctx.session, ctx.user_id, read, [ctx.run_id], evaluations=True)
+    savepoint = ctx.session.begin_nested()
+    tree, covered = ctx.tree(), {c.target_stable_id for c in criteria}
+    held = taxonomy.held_labels(ctx.session, tree, read)
+    for a in held.values():  # this round replaces the scorer's earlier word on what it covered
+        a.categories = [m for m in a.categories if m.source != "classifier" or m.category_stable_id not in covered]
+        a.facets = {slug: [m for m in ms if m.source != "classifier" or m.facet_value_stable_id not in covered] for slug, ms in a.facets.items()}
+    result = taxonomy.reconcile(ctx.session, tree, read, held, scored=scored.scores, choices=scored.choice_selections,
+                                hashes=scored.classification_hashes, accept=accept, secondary_accept=max(accept, DEFAULT_SECONDARY_ACCEPT_CUTOFF))
+    _report(ctx, tree, result, criteria, accept)
+    ctx.answers["p"], ctx.last_alias = {i: round(m.confidence, 4) for i, a in result.items() for m in a.categories
+                                        if m.role == "primary" and m.confidence is not None}, "p"
+    placed = sorted((i, m.category_stable_id, m.role) for i, a in result.items() for m in a.categories)
+    if apply and read and _gate(ctx, stage, read, f"{len(read)} items filed as above", placed):
+        savepoint.commit()
+        ctx.batch_id = taxonomy.save_batch(ctx.session, ctx.user_id, before)
+        ctx.out.append(_done("score_labels apply", {"filed": len({i for i, _, _ in placed}), "of": len(read)}, ctx.batch_id))
+    else:
+        savepoint.rollback()
+    left = {"skipped_thin": thin, "no_vector": no_vector, "unanswered": len(scored.failed_ids), "withheld": len(scored.withheld_ids)}
+    return note + "".join(f" {k}={n}" for k, n in left.items() if n)
+
+
+def _report(ctx: Ctx, tree: taxonomy.Loaded, result: dict, criteria: list, accept: float) -> None:
+    found = core.diagnose({str(i): a for i, a in result.items()}, tree.core)
+    states, hints = found["dispositions"], found["hints"]
+    asked = Counter(c.kind for c in criteria)
+    ctx.out.append(f"score_labels >= {accept}: placed {states['placed']} of {len(result)}, in more than one {found['multi_category']}, "
+                   f"facet_only {states['facet_only']}, unplaced {states['unplaced']}, doubtful {found['doubtful']}; "
+                   f"asked about {asked['category']} categories (empty {len(hints['empty'])}) and {asked['facet_value']} facet values")
+    ctx.out += [f"  {tree.path(sid)}  {n}" for sid, n in sorted(hints["sizes"].items(), key=lambda kv: -kv[1])[:10] if n]
+    ctx.out += [f"  facet {tree.core.path_or_slug(sid)}  {n}" for sid, n in sorted(found["facet_values"].items(), key=lambda kv: -kv[1])[:10] if n]
+    ctx.out += [f"  just missed: {tree.path(sid)}  {n}" for sid, n in found["near_misses"][:5]]
+    ctx.out += [f"  too broad: {tree.path(sid)} holds {share:.0%}" for sid, share in hints["broad"]]
+    ctx.out += [f"  overlap: {tree.path(a)} / {tree.path(b)} share {shared}" for a, b, shared, _ in hints["overlap"][:5]]
 
 
 # --- Summaries --------------------------------------------------------------
@@ -671,7 +787,11 @@ _COUNT_SQL = {
     "year": "SELECT to_char(coalesce(i.saved_at, i.saved_at_est, i.captured_at), 'YYYY') AS v, count(*) AS n FROM items i WHERE i.id = ANY(:ids) GROUP BY 1",
     "domain": "SELECT l.domain AS v, count(DISTINCT l.item_id) AS n FROM item_links l WHERE l.item_id = ANY(:ids) AND l.domain IS NOT NULL GROUP BY 1",
     "folder": "SELECT c.name AS v, count(*) AS n FROM item_collections ic JOIN collections c ON c.id = ic.collection_id WHERE ic.item_id = ANY(:ids) GROUP BY 1",
-    "tag": "SELECT it.tag_id::text AS v, count(*) AS n FROM item_tags it WHERE it.item_id = ANY(:ids) AND NOT it.removed_by_user AND it.namespace = :ns GROUP BY 1",
+    "category": "SELECT (SELECT string_agg(a.name, '/' ORDER BY a.depth) FROM categories a WHERE a.path @> c.path AND a.run_id = c.run_id) AS v, count(*) AS n "
+                "FROM item_categories ic JOIN categories c ON c.id = ic.category_id WHERE ic.item_id = ANY(:ids) AND ic.run_id = :run GROUP BY c.id",
+    "facet": "SELECT fa.slug || '/' || v.slug AS v, count(*) AS n FROM item_facets f JOIN facet_values v ON v.id = f.facet_value_id "
+             "JOIN facets fa ON fa.id = f.facet_id WHERE f.item_id = ANY(:ids) AND f.run_id = :run GROUP BY 1",
+    "origin": "SELECT ic.source AS v, count(DISTINCT ic.item_id) AS n FROM item_categories ic WHERE ic.item_id = ANY(:ids) AND ic.run_id = :run GROUP BY 1",
 }
 
 
@@ -684,12 +804,15 @@ def s_count(ctx: Ctx, stage: Stage):
         raise QueryError(f"count by one of: {', '.join(COUNT_DIMS)}", (toks[1] if len(toks) > 1 else toks[0]).pos)
     dim = toks[1].text.lower()
     top = _options(stage, toks[2:], {"top": _top}).get("top", COUNT_DEFAULT_TOP)
+    if dim == "state":
+        found = dict(ctx.session.execute(select(disposition(ctx.run_id), func.count()).select_from(Item).where(_in_set(ctx.ids)).group_by(text("1"))).all())
+        ctx.out += ["count by state:", *(f"  {state}  {found[state]}" for state in DISPOSITIONS if state in found)]
+        return None
     order = "v DESC" if dim in ("month", "year") else "n DESC, v"
     rows = ctx.session.execute(text(f"SELECT v, n, count(*) OVER () AS total FROM ({_COUNT_SQL[dim]}) x ORDER BY {order} LIMIT :top"),
-                               {"ids": ctx.ids, "ns": ctx.namespace, "top": top}).all()
-    names = {str(tag.id): path for tag, path in writes.tag_paths(ctx.session, ctx.user_id, ctx.namespace).values()} if dim == "tag" else {}
+                               {"ids": ctx.ids, "run": ctx.run_id, "top": top}).all()
     ctx.out.append(f"count by {dim}:")
-    ctx.out += [f"  {names.get(v, v)}  {n}" for v, n, _ in rows]
+    ctx.out += [f"  {v}  {n}" for v, n, _ in rows]
     if rows and rows[0].total > len(rows):
         ctx.out.append(f"  ... {rows[0].total - len(rows)} more values (top {rows[0].total})")
     return None
@@ -723,16 +846,13 @@ def s_stats(ctx: Ctx, stage: Stage):
           min(coalesce(i.saved_at, i.saved_at_est, i.captured_at))::date AS first,
           max(coalesce(i.saved_at, i.saved_at_est, i.captured_at))::date AS last,
           coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY char_length(coalesce(i.body, ''))), 0)::int AS median_len,
-          count(*) FILTER (WHERE EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND t.namespace = :ns
-                                           AND t.role = 'primary' AND NOT t.removed_by_user)) AS with_primary,
-          count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND t.namespace = :ns
-                                               AND NOT t.removed_by_user)) AS untagged,
           count(*) FILTER (WHERE EXISTS (SELECT 1 FROM item_embeddings e WHERE e.item_id = i.id)) AS embedded,
           count(*) FILTER (WHERE i.starred) AS starred, count(*) FILTER (WHERE i.read_at IS NULL) AS unread
-        FROM items i WHERE i.id = ANY(:ids)"""), {"ids": ctx.ids, "ns": ctx.namespace}).one()
-    share = f"{row.with_primary / row.n:.0%}" if row.n else "0%"
+        FROM items i WHERE i.id = ANY(:ids)"""), {"ids": ctx.ids}).one()
+    states = Counter(dict(ctx.session.execute(select(disposition(ctx.run_id), func.count()).select_from(Item).where(_in_set(ctx.ids)).group_by(text("1"))).all()))
+    share = f"{states['placed'] / row.n:.0%}" if row.n else "0%"
     ctx.out.append(f"stats: n={row.n} authors={row.authors} saved={row.first}..{row.last} median_len={row.median_len} "
-                   f"with_primary={row.with_primary} ({share}) untagged={row.untagged} embedded={row.embedded} "
+                   f"placed={states['placed']} ({share}) uncategorized={states['unplaced'] + states['unscored']} embedded={row.embedded} "
                    f"starred={row.starred} unread={row.unread}")
     for alias, values in ctx.answers.items():
         ctx.out.append(f"  {alias}: {_summary([values[i] for i in ctx.ids if i in values])}")
@@ -781,10 +901,22 @@ def s_terms(ctx: Ctx, stage: Stage):
     return None
 
 
+def _card_items(ctx: Ctx, ids: list[int]) -> list[core.Item]:
+    domains: dict[int, list[str]] = {}
+    for item_id, domain in ctx.session.execute(text("SELECT DISTINCT item_id, domain FROM item_links WHERE item_id = ANY(:ids) AND domain IS NOT NULL"), {"ids": ids}):
+        domains.setdefault(item_id, []).append(domain)
+    rows = ctx.session.execute(select(Item.id, Item.title, Item.body, Item.author_handle, Item.author_name).where(_in_set(ids)))
+    return [core.Item(id=str(i), text=item_text(title, body), meta={"author": f"@{handle}" if handle else name or "", "domain": domains.get(i, [])})
+            for i, title, body, handle, name in rows]
+
+
 def s_groups(ctx: Ctx, stage: Stage):
-    """Embedding groups (Constella `group`), each saved as a set. A group is a
-    way to select items, never a label: name it, then check its items with jev."""
+    """Embedding groups (Constella `group`), each saved as a set and shown as a
+    card. A group is a way to select items, never a category: name it, then
+    check its items with jev. `viz` adds a map of the groups as a picture."""
     toks = stage.toks()
+    viz = bool(toks) and toks[-1].text.lower() == "viz" and not toks[-1].quoted
+    toks = toks[:-1] if viz else toks
     k = None
     if toks and toks[0].text.isdigit():
         k = number(toks.pop(0), int, 1)
@@ -795,15 +927,43 @@ def s_groups(ctx: Ctx, stage: Stage):
     if not ids:
         ctx.out.append("groups: no item in the set has an embedding yet (jobs: embed)")
         return None
-    groups = group(vectors, ids, k=k or min(GROUPS_DEFAULT_K, choose_k(len(ids))))
-    samples = _texts(ctx, [i for g in groups for i in g.central], GROUP_SAMPLE_CHARS)
-    ctx.out.append(f"groups of {len(ids)} items ({len(ctx.ids) - len(ids)} without an embedding left out):")
+    names = [str(i) for i in ids]
+    # Numbered from 1, like the sets they are saved as.
+    groups = [replace(g, id=g.id + 1) for g in core.group(vectors, names, k=k or min(GROUPS_DEFAULT_K, choose_k(len(ids))))]
     for g in groups:
-        name = f"{prefix}{g.id + 1}"
-        save_set(ctx, name, g.ids)
-        ctx.out.append(f"@{name} n={g.size} cohesion={g.cohesion:.2f}")
-        ctx.out += [f"  - {samples.get(i, '')}" for i in g.central]
+        save_set(ctx, f"{prefix}{g.id}", [int(i) for i in g.ids])
+    criteria, criterion_vectors = [], None
+    if not get_settings().kosha_demo:  # a demo pays for nothing, and naming the closest category embeds their descriptions
+        criteria = ctx.tree().core.to_criteria("categories")
+        try:
+            criterion_vectors = _embed_criteria(ctx, criteria) if criteria else None
+        except EmbeddingError:  # the cards are complete without the closest category
+            criteria = []
+    cards = core.cards(_card_items(ctx, ids), groups, fields=GROUP_CARD_FIELDS, criteria=criteria, criterion_vectors=criterion_vectors)
+    ctx.snippets = {s.id: s.line for c in cards for s in (*c.typical, *c.edge)}
+    if len(ctx.ids) > len(ids):
+        ctx.out.append(f"groups: {len(ctx.ids) - len(ids)} items without an embedding left out")
+    for line in core.render_cards(cards, RESPONSE_MAX_TOKENS - 200, prefix).split("\n"):
+        # Constella writes "g<prefix><n>"; here a group is a saved set, "@<prefix><n>".
+        head, closest, rest = line.partition("  closest=")
+        ctx.out.append((re.sub(rf"(^|=|,)g{re.escape(prefix)}(?=\d)", rf"\1@{prefix}", head) if re.match(rf"g{re.escape(prefix)}\d+  n=", line) else head) + closest + rest)
+    if viz:
+        _draw(ctx, vectors, names, groups, prefix)
     return f"saved @{prefix}1..@{prefix}{len(groups)}"
+
+
+def _draw(ctx: Ctx, vectors, names: list[str], groups: list, prefix: str) -> None:
+    """The map as a PNG in the reply. Without one the groups still stand, and a line says why."""
+    from constella.viz import draw_map
+
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            path = draw_map(vectors, names, groups, Path(folder) / "map.png", {g.id: f"@{prefix}{g.id} ({g.size})" for g in groups})
+        except (ValueError, ImportError) as exc:
+            ctx.out.append(f"viz: no map ({exc})")
+            return
+        ctx.image = base64.b64encode(path.read_bytes()).decode()
+    ctx.out.append("viz: one dot per item, coloured by group; only nearness within the map means something")
 
 
 # --- Rows -------------------------------------------------------------------
@@ -817,19 +977,31 @@ def _texts(ctx: Ctx, ids: list[int], chars: int) -> dict[int, str]:
     return {i: _cut(item_text(title, body), chars) for i, title, body in rows}
 
 
+# What each item is filed under in one run, most important first: * main, ! pinned by the owner.
+_FILING_SQL = {
+    "categories": """
+        SELECT ic.item_id, (SELECT string_agg(a.name, '/' ORDER BY a.depth) FROM categories a WHERE a.path @> c.path AND a.run_id = c.run_id)
+          || CASE ic.role WHEN 'primary' THEN '*' ELSE '' END || CASE ic.source WHEN 'human' THEN '!' ELSE '' END
+        FROM item_categories ic JOIN categories c ON c.id = ic.category_id WHERE ic.item_id = ANY(:ids) AND ic.run_id = :run
+        ORDER BY array_position(ARRAY['primary','secondary','other'], ic.role), c.name""",
+    "facets": """
+        SELECT f.item_id, fa.slug || '/' || v.slug || CASE f.source WHEN 'human' THEN '!' ELSE '' END
+        FROM item_facets f JOIN facet_values v ON v.id = f.facet_value_id JOIN facets fa ON fa.id = f.facet_id
+        WHERE f.item_id = ANY(:ids) AND f.run_id = :run ORDER BY fa.sort, v.sort""",
+}
+
+
 def _rows(ctx: Ctx, ids: list[int], fields: list[tuple[str, int | None]]) -> list[dict]:
     """The asked-for fields of each item, cut to the asked-for length."""
     items = {i.id: i for i in ctx.session.scalars(select(Item).where(Item.user_id == ctx.user_id, _in_set(ids)))}
     names = {name for name, _ in fields}
     extra: dict[str, dict[int, list[str]]] = {}
-    if "tags" in names:
-        paths = writes.tag_paths(ctx.session, ctx.user_id, ctx.namespace)
-        extra["tags"] = {}
-        for item_id, tag_id, role in ctx.session.execute(text(
-                "SELECT item_id, tag_id, role FROM item_tags WHERE item_id = ANY(:ids) AND namespace = :ns AND NOT removed_by_user "
-                "ORDER BY array_position(ARRAY['primary','secondary','other'], role)"), {"ids": ids, "ns": ctx.namespace}):
-            if tag_id in paths:
-                extra["tags"].setdefault(item_id, []).append(paths[tag_id][1] + ("*" if role == "primary" else ""))
+    for name in names & _FILING_SQL.keys():
+        extra[name] = {}
+        for item_id, value in ctx.session.execute(text(_FILING_SQL[name]), {"ids": ids, "run": ctx.run_id}):
+            extra[name].setdefault(item_id, []).append(value)
+    if "state" in names:
+        extra["state"] = {i: [state] for i, state in ctx.session.execute(select(Item.id, disposition(ctx.run_id)).where(_in_set(ids)))}
     if "media" in names:
         extra["media"] = {i: [gists] for i, gists in ctx.session.execute(text(
             f"SELECT i.id, {media_gists()} FROM items i WHERE i.id = ANY(:ids)"), {"ids": ids}) if gists}
@@ -884,10 +1056,56 @@ def s_show(ctx: Ctx, stage: Stage):
     toks = stage.toks()
     if not toks:
         raise QueryError(f"show needs fields: show id author summary:80 (fields: {', '.join(SHOW_FIELDS)})", stage.pos)
+    if toks[0].text.lower() == "full":
+        return s_explore(ctx, Stage(stage.name, stage.arg[len("full"):], stage.pos, stage.arg_pos + len("full"), stage.raw))
     rows = _rows(ctx, ctx.ids[:SHOW_MAX_ROWS], _fields(ctx, toks))
     ctx.rows = rows
     ctx.row_lines = (len(ctx.out), len(rows), len(ctx.ids))
     ctx.out += _lines(rows)
+    return None
+
+
+def _full(ctx: Ctx, ids: list[int]) -> list[dict]:
+    """Everything held about each item, as one block of text."""
+    lines = {row["id"]: row for row in _rows(ctx, ids, [(name, FULL_FIELD_CHARS) for name in ("id", "categories", "facets", "state", "folder")])}
+    media, links = ({i: value for i, value in ctx.session.execute(text(sql), {"ids": ids}) if value} for sql in (
+        """SELECT m.item_id, string_agg(concat_ws(E'\\n', m.type || ': ' || coalesce(m.alt_text, ''), m.extract_summary, m.extract_text), E'\\n' ORDER BY m.position)
+           FROM item_media m WHERE m.item_id = ANY(:ids) AND (m.alt_text IS NOT NULL OR m.extract_text IS NOT NULL) GROUP BY 1""",
+        """SELECT l.item_id, string_agg(concat_ws(' — ', l.url, l.title, l.description), E'\\n' ORDER BY l.position)
+           FROM item_links l WHERE l.item_id = ANY(:ids) GROUP BY 1"""))
+    items = {i.id: i for i in ctx.session.scalars(select(Item).where(Item.user_id == ctx.user_id, _in_set(ids)))}
+    out = []
+    for i in (i for i in ids if i in items):
+        item, row = items[i], lines[i]
+        when = {k: v.date().isoformat() for k, v in (("saved", item.saved_at or item.saved_at_est), ("posted", item.posted_at)) if v}
+        numbers = {k: getattr(item, k) for k in ("likes", "reposts", "replies", "views") if getattr(item, k)}
+        learned = [f"{source}: {line}" for source, found in (item.evidence or {}).items() for line in ([found] if isinstance(found, str) else found)]
+        parts = [("", f"## {i} {'@' + item.author_handle if item.author_handle else item.author_name or ''} {item.source} {item.url or ''}".rstrip()),
+                 ("", " ".join(f"{k}={v}" for k, v in {**when, "lang": item.lang, **numbers}.items() if v)),
+                 ("filed", " | ".join(filter(None, (row["state"], row["categories"], row["facets"])))), ("folder", row["folder"]),
+                 ("title", item.title), ("text", item.body), ("english", item.body_en), ("media", media.get(i)), ("links", links.get(i)),
+                 ("evidence", "\n".join(learned)), ("agent_note", item.agent_note), ("note", item.note), ("summary", item.summary)]
+        out.append({"id": i, "full": "\n".join(f"{name}: {value}" if name else value for name, value in parts if value)})
+    return out
+
+
+def s_explore(ctx: Ctx, stage: Stage):
+    """The first items of the set, whole. The last one that fits is cut where the response ends."""
+    toks = stage.toks()
+    if len(toks) > 1:
+        raise QueryError(f"{stage.name} takes one number", toks[1].pos)
+    n = number(toks[0], int, 1) if toks else FULL_ITEMS
+    ctx.max_tokens = FULL_MAX_TOKENS
+    left, rows = FULL_MAX_TOKENS * CHARS_PER_TOKEN - 1000, []  # room for the header and the closing hint
+    for row in _full(ctx, ctx.ids[:n]):
+        if left <= 0:
+            break
+        if len(row["full"]) > left:
+            row["full"] = row["full"][:left] + "\n(cut here: the response is full)"
+        left -= len(row["full"])
+        rows.append(row)
+    ctx.rows, ctx.row_lines = rows, (len(ctx.out), len(rows), len(ctx.ids))
+    ctx.out += [row["full"] for row in rows]
     return None
 
 
@@ -901,21 +1119,22 @@ def s_as(ctx: Ctx, stage: Stage):
 
 
 # --- Writes -----------------------------------------------------------------
-def _gate(ctx: Ctx, stage: Stage, ids: list[int], what: str) -> bool:
-    """True when the write may be applied now. Otherwise the response becomes
-    a preview with a confirm token bound to this stage and this exact set."""
-    if len(ids) <= writes.WRITE_DIRECT_MAX:
+def _gate(ctx: Ctx, stage: Stage, ids: list[int], what: str, plan=()) -> bool:
+    """True when the write may be applied now. Otherwise the response becomes a
+    preview with a confirm token bound to this stage, the run, this exact set
+    and `plan` (what is written, when the stage alone does not say it)."""
+    if len(ids) <= WRITE_DIRECT_MAX:
         return True
-    digest = writes.digest_of(stage.raw, ctx.namespace, ",".join(map(str, sorted(ids))))
-    if writes.confirm_ok(ctx.user_id, digest, ctx.confirm):
+    digest = digest_of(stage.raw, ctx.run_id, ",".join(map(str, sorted(ids))), plan)
+    if confirm_ok(ctx.user_id, digest, ctx.confirm):
         return True
     stale = ctx.confirm and not ctx.confirm_used
-    ctx.confirm_out, ctx.halted = writes.confirm_token(ctx.user_id, digest), True
+    ctx.confirm_out, ctx.halted = confirm_token(ctx.user_id, digest), True
     ctx.out.append(f"PREVIEW {stage.raw} -> {what}. Nothing written.")
     if stale:
         ctx.out.append("The confirm token sent does not match this write (it expired, or the set changed since the preview).")
     ctx.out += [f"  {line}" for line in _lines(_rows(ctx, ids[:PREVIEW_SAMPLES], _fields(ctx, [Tok(f, 0) for f in DEFAULT_ROW_FIELDS])))]
-    ctx.out.append(f'To apply, call again with confirm="{ctx.confirm_out}" (valid {writes.CONFIRM_TTL_S // 60} min).')
+    ctx.out.append(f'To apply, call again with confirm="{ctx.confirm_out}" (valid {CONFIRM_TTL_S // 60} min).')
     return False
 
 
@@ -923,51 +1142,115 @@ def _done(what: str, counts: dict, batch_id: int) -> str:
     return f"{what}: " + " ".join(f"{k}={v}" for k, v in counts.items()) + f" batch={batch_id} (undo: runs undo {batch_id})"
 
 
-def s_tag(ctx: Ctx, stage: Stage):
+def _file(ctx: Ctx, stage: Stage, what: str, change) -> None:
+    """One bulk change of filing. `change()` makes it and returns its counts; it
+    is made inside a savepoint, so the preview shows what would really happen,
+    and is kept only when the gate lets it through."""
+    if not ctx.ids:
+        return
+    taxonomy.lock_tree(ctx.session, ctx.user_id)
+    before = taxonomy.snapshot(ctx.session, ctx.user_id, ctx.ids, [ctx.run_id])
+    savepoint = ctx.session.begin_nested()
+    counts = change()
+    if _gate(ctx, stage, ctx.ids, f"{len(ctx.ids)} items: " + " ".join(f"{k}={v}" for k, v in counts.items())):
+        savepoint.commit()
+        ctx.batch_id = taxonomy.save_batch(ctx.session, ctx.user_id, before)
+        ctx.out.append(_done(what, counts, ctx.batch_id))
+    else:
+        savepoint.rollback()
+
+
+def s_label(ctx: Ctx, stage: Stage):
+    """File the set under a category as an agent. The owner's pins and rejections
+    stand, and so does the run's limit of categories to an item."""
     toks = stage.toks()
     if not toks:
-        raise QueryError('tag needs a path: tag "AI/RAG" [role primary|secondary|other|auto]', stage.pos)
-    role = _options(stage, toks[1:], {"role": lambda t: t.text.lower()}).get("role")
-    if role not in (None, "auto", *writes.ROLES):
-        raise QueryError("role is one of: primary, secondary, other, auto", toks[2].pos)
-    path = toks[0].text.strip("#/ ")
-    tag = writes.find_tag(ctx.session, ctx.user_id, ctx.namespace, path)
-    counts = writes.classify(ctx.session, ctx.ids, tag)
-    new_tag = " The tag is new: it is created as proposed, for you to approve." if tag is None else ""
-    proposed = (" Over %d items: the tag goes to proposed until approved." % writes.WRITE_PROPOSE_ABOVE
-                if tag is not None and tag.origin == writes.AGENT and len(ctx.ids) > writes.WRITE_PROPOSE_ABOVE else "")
-    summary = f"{len(ctx.ids)} items: " + " ".join(f"{k}={v}" for k, v in counts.items()) + new_tag + proposed
-    if not ctx.ids or not _gate(ctx, stage, ctx.ids, summary):
-        return None
-    if tag is None:
-        tag = writes.create_tag_path(ctx.session, ctx.user_id, ctx.namespace, path)
-    elif proposed:
-        tag.status = "proposed"
+        raise QueryError('label needs a path: label "AI/RAG" [role primary|secondary] [describe "one line"]', stage.pos)
+    opts = _options(stage, toks[1:], {"role": _one_of("primary", "secondary"), "describe": lambda t: t.text})
+    path, known = "/".join(taxonomy.split_path(toks[0].text)), ctx.tree().find(toks[0].text)
+    if known is None and not opts.get("describe", "").strip():
+        raise QueryError(f'No category at "{path}". To create it, say in one line what belongs there: label "{path}" describe "..."', toks[0].pos)
     confidence = ctx.answers.get(ctx.last_alias, {})
-    plan = [(i, tag.id, None if role == "auto" else role, confidence.get(i)) for i in ctx.ids]
-    counts, ctx.batch_id = writes.apply_tags(ctx.session, ctx.user_id, ctx.namespace, plan, auto_roles=role == "auto")
-    ctx.out.append(_done(f'tag "{path}" ({tag.status})', counts, ctx.batch_id))
-    return None
+
+    def change() -> dict:
+        row = known or taxonomy.ensure_path(ctx.session, ctx.session.get(OrganizationRun, ctx.run_id), path, opts["describe"], status="proposed", origin="agent")
+        return taxonomy.label(ctx.session, ctx.tree(), [(i, str(row.stable_id), opts.get("role"), confidence.get(i)) for i in ctx.ids])
+
+    _file(ctx, stage, f'label "{path}"' + ("" if known else " (new, proposed)"), change)
 
 
-def s_untag(ctx: Ctx, stage: Stage):
+def s_facet(ctx: Ctx, stage: Stage):
+    """Set or take off one facet value, as an agent."""
     toks = stage.toks()
     if len(toks) != 1:
-        raise QueryError('untag needs one path: untag "AI/RAG"', stage.arg_pos if stage.arg else stage.pos)
-    tag = writes.find_tag(ctx.session, ctx.user_id, ctx.namespace, toks[0].text)
-    if tag is None:
-        raise QueryError(f'No tag at "{toks[0].text}" in namespace {ctx.namespace}', toks[0].pos)
-    if ctx.ids and _gate(ctx, stage, ctx.ids, f"{len(ctx.ids)} items (only rows an agent attached are removed)"):
-        counts, ctx.batch_id = writes.remove_tags(ctx.session, ctx.user_id, ctx.ids, tag)
-        ctx.out.append(_done(stage.raw, counts, ctx.batch_id))
+        raise QueryError(f'{stage.name} needs one value: {stage.name} "format/tutorial"', stage.arg_pos if stage.arg else stage.pos)
+    tree = ctx.tree()
+    value = tree.facet_value(toks[0].text)
+    if value is None:
+        options = ", ".join(tree.core.path_or_slug(s) for s in tree.values)
+        raise QueryError(f'No facet value "{toks[0].text}". ' + (f"There are: {options[:300]}" if options else "This run has no facets."), toks[0].pos)
+    stable_id = str(value.stable_id)
+    _file(ctx, stage, stage.raw, lambda: taxonomy.label(ctx.session, tree, [(i, stable_id, None, None) for i in ctx.ids])
+          if stage.name == "facet" else taxonomy.unlabel(ctx.session, tree, ctx.ids, stable_id))
 
 
-def s_roles(ctx: Ctx, stage: Stage):
-    if stage.arg.strip().lower() != "auto":
-        raise QueryError("roles auto", stage.arg_pos if stage.arg else stage.pos)
-    if ctx.ids and _gate(ctx, stage, ctx.ids, f"{len(ctx.ids)} items: primary/secondary/other from confidence, agent-attached tags only"):
-        counts, ctx.batch_id = writes.auto_roles(ctx.session, ctx.user_id, ctx.ids, ctx.namespace)
-        ctx.out.append(_done("roles auto", counts, ctx.batch_id))
+def s_unlabel(ctx: Ctx, stage: Stage):
+    toks = stage.toks()
+    if len(toks) != 1:
+        raise QueryError('unlabel needs one path: unlabel "AI/RAG"', stage.arg_pos if stage.arg else stage.pos)
+    tree = ctx.tree()
+    category = tree.find(toks[0].text)
+    if category is None:
+        raise QueryError(f'No category at "{toks[0].text}"', toks[0].pos)
+    _file(ctx, stage, stage.raw, lambda: taxonomy.unlabel(ctx.session, tree, ctx.ids, str(category.stable_id)))
+
+
+def s_enrich(ctx: Ctx, stage: Stage):
+    toks = stage.toks()
+    action = toks[0].text.lower() if toks and not toks[0].quoted else ""
+    if action not in ("fetch", "describe", "annotate"):
+        raise QueryError('enrich fetch | enrich describe [max USD] [batch N] | enrich annotate "note"', stage.arg_pos if stage.arg else stage.pos)
+    if not ctx.ids:
+        return None
+    if action == "fetch":
+        if len(toks) > 1:
+            raise QueryError("enrich fetch takes nothing more", toks[1].pos)
+        counts = enrichment.fetch_links(ctx.session, ctx.user_id, ctx.ids)
+        ctx.out.append("enrich fetch: links " + " ".join(f"{k}={v}" for k, v in counts.items()) + ("; run it again for the rest" if counts["left"] else ""))
+        return None
+    if action == "annotate":
+        if len(toks) != 2 or not toks[1].quoted:
+            raise QueryError('enrich annotate needs one note in quotes ("" takes it off)', toks[0].pos)
+        note = " ".join(toks[1].text.split())
+        if len(note) > NOTE_MAX_CHARS:
+            raise QueryError(f"A note is one line of at most {NOTE_MAX_CHARS} characters", toks[1].pos)
+        if _gate(ctx, stage, ctx.ids, f"{len(ctx.ids)} items, replacing the agent's note they have"):
+            counts, ctx.batch_id = writes.annotate(ctx.session, ctx.user_id, ctx.ids, note or None)
+            ctx.out.append(_done("enrich annotate", counts, ctx.batch_id))
+        return None
+    opts = _options(stage, toks[1:], {"max": lambda t: number(t, float), "batch": _top})
+    limits = {"max_usd": opts.get("max", DESCRIBE_MAX_USD), "batch_size": opts.get("batch", DESCRIBE_BATCH)}
+    try:
+        dry, _ = enrichment.describe(ctx.session, ctx.user_id, ctx.ids, dry_run=True, **limits)
+        if dry.unsent_ids:
+            digest = digest_of("describe", ctx.text, ctx.run_id, sorted(dry.unsent_ids), f"{dry.usd:.6f}")
+            if not confirm_ok(ctx.user_id, digest, ctx.confirm):
+                ctx.confirm_out, ctx.halted = confirm_token(ctx.user_id, digest), True
+                ctx.out.append(f"needs_confirm: enrich describe would send {len(dry.unsent_ids)} items in {dry.requests} requests, at most ${dry.usd:.4f} "
+                               f"(it stops at ${limits['max_usd']:.2f}); {dry.cached} are described already. "
+                               f'Nothing spent. Call again with confirm="{ctx.confirm_out}".')
+                return None
+        found, ctx.batch_id = enrichment.describe(ctx.session, ctx.user_id, ctx.ids, dry_run=False, run=ctx.run, **limits)
+    except llm.NoKeyError as exc:
+        raise ServiceUnavailable(f"enrich describe: {exc}", stage.pos) from None
+    except (llm.LLMError, jev.BudgetError) as exc:
+        raise QueryError(f"enrich describe: {exc}", stage.pos) from None
+    ctx.usd += found.usd
+    counts = {"described": len(found.lines), "cached": found.cached, "nothing_to_say": len(found.skipped_ids), "not_sent": len(found.unsent_ids)}
+    ctx.out.append(_done("enrich describe", counts, ctx.batch_id) if ctx.batch_id else "enrich describe: " + " ".join(f"{k}={v}" for k, v in counts.items()))
+    if found.error:
+        ctx.out.append(f"  the last failure: {found.error}")
+    return None
 
 
 def s_state(ctx: Ctx, stage: Stage):
@@ -1008,12 +1291,12 @@ def s_save(ctx: Ctx, stage: Stage):
         ctx.session.add(view)
     elif view.query != query.strip():
         # Replacing someone's saved view needs a confirm token bound to the old and the new filter.
-        digest = writes.digest_of(stage.raw, view.query, query.strip())
-        if not writes.confirm_ok(ctx.user_id, digest, ctx.confirm):
-            ctx.confirm_out, ctx.halted = writes.confirm_token(ctx.user_id, digest), True
+        digest = digest_of(stage.raw, view.query, query.strip())
+        if not confirm_ok(ctx.user_id, digest, ctx.confirm):
+            ctx.confirm_out, ctx.halted = confirm_token(ctx.user_id, digest), True
             ctx.out.append(f'PREVIEW {stage.raw}: a view with this name exists ({view.query or "(everything)"}) and would be '
                            f'replaced by: {query.strip() or "(everything)"}. Nothing written.')
-            ctx.out.append(f'To replace it, call again with confirm="{ctx.confirm_out}" (valid {writes.CONFIRM_TTL_S // 60} min), or pick another name.')
+            ctx.out.append(f'To replace it, call again with confirm="{ctx.confirm_out}" (valid {CONFIRM_TTL_S // 60} min), or pick another name.')
             return
     view.query = query.strip()
     ctx.out.append(f'saved view "{name}": {view.query or "(everything)"}')
@@ -1023,7 +1306,8 @@ STAGES = {
     "where": s_where, "grep": s_grep, "semantic": s_semantic, "hybrid": s_hybrid, "similar": s_similar, "rerank": s_rerank, "sort": s_sort,
     "head": s_head, "tail": s_tail, "skip": s_skip, "sample": s_sample, "jev": s_jev, "score_labels": s_score_labels,
     "union": s_union, "intersect": s_intersect, "except": s_except, "count": s_count, "stats": s_stats, "terms": s_terms,
-    "groups": s_groups, "show": s_show, "as": s_as, "tag": s_tag, "untag": s_untag, "roles": s_roles, "list": s_list,
+    "groups": s_groups, "show": s_show, "explore": s_explore, "as": s_as, "label": s_label, "unlabel": s_unlabel, "facet": s_facet,
+    "unfacet": s_facet, "enrich": s_enrich, "list": s_list,
     "save": s_save, **{name: s_state for name in writes.STATE_WRITES},
 }
 
@@ -1044,7 +1328,7 @@ def _render(ctx: Ctx, trace: list[dict]) -> str:
     steps = " | ".join(f"{t['stage']} {t['in']}→{t['out']}" + (f" ${t['usd']:.4f}" if t["usd"] else "")
                        + (f" ({t['note']})" if t["note"] else "") for t in trace)
     lines = [head, steps]
-    budget = RESPONSE_MAX_TOKENS * CHARS_PER_TOKEN - len(head) - len(steps) - 120  # room for the closing hint
+    budget = ctx.max_tokens * CHARS_PER_TOKEN - len(head) - len(steps) - 120  # room for the closing hint
     for n, line in enumerate(ctx.out):
         budget -= len(line) + 1
         if budget < 0:
@@ -1062,23 +1346,26 @@ def _render(ctx: Ctx, trace: list[dict]) -> str:
 
 
 def run_query(session: Session, user_id: int, pipeline: str, confirm: str | None = None, run_id: int | None = None,
-              set_prefix: str = "") -> dict:
+              set_prefix: str = "", reason: str | None = None) -> dict:
     """Run one pipeline and commit. Raises `QueryError` (message, position)
     for anything wrong with the text. Returns `text` (what an agent reads)
     plus the same facts as fields for the web app. With `set_prefix` (Ask),
     every set the pipeline saves gets that prefix, so it cannot replace a set
-    saved elsewhere."""
+    saved elsewhere. With `run_id` (an open trial), categories and facets are
+    read and written there, the run's budget applies, and each stage is a step
+    of the run's trace, with `reason` as the agent gave it."""
     pipeline = (pipeline or "").strip()
     if pipeline.lower() in ("help", "?"):
         return {"text": GRAMMAR, "n": 0, "stages": [], "spent_usd": 0.0}
     if len(pipeline) > PIPELINE_MAX_CHARS:
         raise QueryError(f"A pipeline is at most {PIPELINE_MAX_CHARS} characters; save a long id list as a set first (as @name)", PIPELINE_MAX_CHARS)
     ctx = Ctx(session, user_id, pipeline, confirm, set_prefix=set_prefix)
-    if run_id is not None:
-        ctx.run = session.get(LabelRun, run_id)
-        if ctx.run is None or ctx.run.user_id != user_id or ctx.run.status != "running":
-            raise QueryError(f"No running label run {run_id}", 0)
-        ctx.namespace = ctx.run.namespace
+    ctx.run_id = taxonomy.active_run_id(session, user_id)
+    if run_id is not None and run_id != ctx.run_id:
+        ctx.run = session.get(OrganizationRun, run_id)
+        if ctx.run is None or ctx.run.user_id != user_id or ctx.run.status not in taxonomy.TRIAL_STATUSES:
+            raise QueryError(f"No open trial run {run_id}", 0)
+        ctx.run_id = run_id
     stages = ctx.stages = split(pipeline)
     first = stages[0]
     if first.name not in ("where", "@", "all"):
@@ -1099,7 +1386,10 @@ def run_query(session: Session, user_id: int, pipeline: str, confirm: str | None
         if n == 0:
             note = {"where": lambda: s_where(ctx, stage, source=True), "@": lambda: s_set(ctx, stage), "all": lambda: s_all(ctx, stage)}[stage.name]()
         else:
-            note = STAGES[stage.name](ctx, stage)
+            try:
+                note = STAGES[stage.name](ctx, stage)
+            except taxonomy.TaxonomyError as exc:
+                raise QueryError(f"{stage.name}: {exc.message}", stage.pos) from None
         ctx.spent += ctx.usd
         # Ask's allowance is for the whole question: a later paid stage sees what this one left
         # (Ask's own `_run_tool` puts the variable back when the pipeline ends).
@@ -1108,10 +1398,15 @@ def run_query(session: Session, user_id: int, pipeline: str, confirm: str | None
             jev.call_allowance.set(max(allowance - ctx.usd, 0.0))
         trace.append({"stage": "@" + stage.arg.strip() if stage.name == "@" else stage.name, "in": entered, "out": len(ctx.ids),
                       "usd": round(ctx.usd, 6), "ms": round((time.perf_counter() - started) * 1000), "note": note})
+        if ctx.run is not None:
+            trace_store.step(ctx.run_id, {"@": "set"}.get(stage.name, stage.name), reason or stage.raw, counts={"items_in": entered, "items_out": len(ctx.ids)},
+                             params={"stage": stage.raw}, item_ids=ctx.ids, spend={"usd": round(ctx.usd, 6)} if ctx.usd else None, snippets=ctx.snippets or None)
+            ctx.snippets = {}
         if ctx.halted:
             break
     if not ctx.out and not ctx.halted:  # no stage asked for anything: a few compact rows
         ctx.out = _lines(_rows(ctx, ctx.ids[:DEFAULT_ROWS], _fields(ctx, [Tok(f, 0) for f in DEFAULT_ROW_FIELDS])))
     session.commit()
     return {"text": _render(ctx, trace), "n": len(ctx.ids), "stages": trace, "spent_usd": round(ctx.spent, 6),
-            "rows": ctx.rows, "set": ctx.saved, "confirm": ctx.confirm_out, "batch_id": ctx.batch_id}
+            "rows": ctx.rows, "set": ctx.saved, "confirm": ctx.confirm_out, "batch_id": ctx.batch_id,
+            "image": ctx.image}
