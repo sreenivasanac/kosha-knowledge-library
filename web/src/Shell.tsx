@@ -353,8 +353,8 @@ export function Shell() {
       <a href="#page" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded focus:bg-surface focus:px-3 focus:py-2">
         Skip to the content
       </a>
-      {/* Desktop: fixed column (full or a rail). Phone: a drawer over the page. */}
-      <aside className={`fixed inset-y-0 left-0 z-40 border-r border-line bg-bg max-lg:w-72 max-lg:shadow-pop max-lg:transition-transform ${mobileNav ? '' : 'max-lg:-translate-x-full'} ${sidebarOpen ? 'lg:w-64' : 'lg:w-12'}`}>
+      {/* Desktop: fixed column (full or a rail). Phone: a drawer over the page; closed, it is `invisible` too, so Tab and screen readers skip it and its shadow is gone. */}
+      <aside className={`fixed inset-y-0 left-0 z-40 border-r border-line bg-bg max-lg:w-72 max-lg:shadow-pop max-lg:transition-[translate,visibility] ${mobileNav ? '' : 'max-lg:invisible max-lg:-translate-x-full'} ${sidebarOpen ? 'lg:w-64' : 'lg:w-12'}`}>
         <Sidebar rail={desktop && !sidebarOpen} />
       </aside>
       {mobileNav && <div className="fixed inset-0 z-30 bg-black/40 lg:hidden" onClick={() => setState({ mobileNav: false })} />}

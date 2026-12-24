@@ -128,18 +128,18 @@ function Toolbar({ s, total }: { s: ReturnType<typeof withDefaults>; total: numb
     ['compact', 'Compact rows', <Rows3 size={15} />],
   ];
   return (
-    <div className="flex min-h-10 min-w-0 items-center gap-2 max-sm:flex-wrap">
+    <div className="flex min-h-10 min-w-0 items-center gap-2 max-sm:flex-wrap max-sm:gap-1">
       <span className="shrink-0 text-sm tabular-nums text-ink-2" aria-live="polite">
         {total == null ? '' : `${total.toLocaleString()} item${total === 1 ? '' : 's'}`}
       </span>
       <FilterChips q={s.q} jevQuestion={s.snap ? (s.jq ?? 'result set') : undefined} />
-      <Button variant="ghost" className="px-2" disabled={!caps.jev} title={caps.jev ? 'Ask a yes/no question of every item in this result' : why('Jev check')} onClick={() => openOverlay({ kind: 'jev' })}>
+      <Button variant="ghost" className="px-2 max-sm:px-1.5" disabled={!caps.jev} title={caps.jev ? 'Ask a yes/no question of every item in this result' : why('Jev check')} onClick={() => openOverlay({ kind: 'jev' })}>
         <Sparkles size={15} /> <span className="max-md:sr-only">Jev check</span>
       </Button>
-      <Button variant="ghost" className="px-2" disabled={!caps.savedViews} title={caps.savedViews ? 'Save this search as a view' : 'Saved views are not available on this server yet'} onClick={() => openOverlay({ kind: 'saveView' })}>
+      <Button variant="ghost" className="px-2 max-sm:px-1.5" disabled={!caps.savedViews} title={caps.savedViews ? 'Save this search as a view' : 'Saved views are not available on this server yet'} onClick={() => openOverlay({ kind: 'saveView' })}>
         <BookmarkPlus size={15} /> <span className="max-md:sr-only">Save view</span>
       </Button>
-      <NativeSelect aria-label="Sort" className="min-w-0 max-w-40 shrink max-sm:flex-1 max-sm:basis-0" value={s.sort} onChange={(e) => setSearch({ sort: e.target.value, page: undefined })}>
+      <NativeSelect aria-label="Sort" className="min-w-0 max-w-40 shrink max-sm:flex-1 max-sm:basis-0 max-sm:[&>select]:pr-7" value={s.sort} onChange={(e) => setSearch({ sort: e.target.value, page: undefined })}>
         {SORTS.map((o) => (
           <NativeSelectOption key={o.value} value={o.value}>
             {o.label}

@@ -1,5 +1,6 @@
 /** Categories, facets, runs and the agent's questions: the shapes the API sends (plan §7.2) and the queries for them. */
 import { api, type Item } from './api';
+import { CATEGORY_COLORS } from './constants';
 import { quoteValue, removeToken, tokenize } from './query';
 
 export type Provenance = 'human' | 'agent' | 'classifier' | 'import';
@@ -153,6 +154,8 @@ export const flattenCategories = (nodes: CategoryNode[], prefix: string[] = []):
     return [{ id: node.id, path, depth: prefix.length, node }, ...flattenCategories(node.children, path)];
   });
 
+/** The colours to choose from: ours, after the category's own when an agent or an import gave it another. */
+export const colorsFor = (stored: string | null) => (stored && !CATEGORY_COLORS.includes(stored) ? [stored, ...CATEGORY_COLORS] : CATEGORY_COLORS);
 export const showPath = (path: string[]) => path.join(' › ');
 export const categoryToken = (path: string[]) => `category:${quoteValue(path.join('/'))}`;
 export const facetToken = (facet: string, value: string) => `facet:${facet}/${value}`;

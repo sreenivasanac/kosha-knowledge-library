@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { categoryToken, clearFacet, facetValuesIn, withState } from './taxonomy';
+import { CATEGORY_COLORS } from './constants';
+import { categoryToken, clearFacet, colorsFor, facetValuesIn, withState } from './taxonomy';
 import { tokenize } from './query';
 
 describe('filing in the search bar', () => {
@@ -19,5 +20,14 @@ describe('filing in the search bar', () => {
   });
   it('has one state at a time', () => {
     expect(withState('state:uncategorized from:ann', 'state:unscored')).toBe('state:unscored from:ann');
+  });
+});
+
+describe('the colours the category form offers', () => {
+  it('always include the one the category has, so its circle can show as chosen', () => {
+    // An agent or an import may store any colour.
+    expect(colorsFor('#5b7cfa')).toEqual(['#5b7cfa', ...CATEGORY_COLORS]);
+    expect(colorsFor('#0E7C86')).toEqual(CATEGORY_COLORS);
+    expect(colorsFor(null)).toEqual(CATEGORY_COLORS);
   });
 });

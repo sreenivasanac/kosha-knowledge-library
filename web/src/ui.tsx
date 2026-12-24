@@ -222,7 +222,7 @@ export const copyText = (text: string, what: string) => navigator.clipboard.writ
 export function CopyRow({ value, what }: { value: string; what: string }) {
   return (
     <div className="flex items-center gap-2 rounded-md bg-sunken px-3 py-2 text-sm">
-      <code data-secret className="min-w-0 flex-1 break-all">
+      <code data-secret className="min-w-0 flex-1 [overflow-wrap:anywhere]">
         {value}
       </code>
       <Button variant="outline" type="button" className="shrink-0 max-sm:h-11" onClick={() => void copyText(value, what)}>

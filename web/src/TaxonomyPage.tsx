@@ -12,11 +12,10 @@ import { Textarea } from '@/components/ui/textarea';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { cn } from '@/lib/utils';
 import { api, invalidateLibrary } from './api';
-import { CATEGORY_COLORS } from './constants';
 import { goQuery, type TaxonomySearch } from './nav';
 import { PageHeader } from './PageHeader';
 import { closeOverlay, openOverlay, toast, toastError } from './store';
-import { categoryToken, flattenCategories, showPath, taxonomyQuery, type Facet, type FlatCategory } from './taxonomy';
+import { categoryToken, colorsFor, flattenCategories, showPath, taxonomyQuery, type Facet, type FlatCategory } from './taxonomy';
 import { ErrorNote, Modal, Toggle, useAction } from './ui';
 
 const FIELD = 'grid gap-1 text-sm font-medium';
@@ -78,7 +77,7 @@ function CategoryForm({ c, all, onDone }: { c?: FlatCategory; all: FlatCategory[
       <div className={FIELD}>
         <span id="category-colour">Colour</span>
         <div role="radiogroup" aria-labelledby="category-colour" className="flex flex-wrap gap-2 max-sm:gap-1">
-          {CATEGORY_COLORS.map((v) => (
+          {colorsFor(c?.node.color ?? null).map((v) => (
             <button key={v} type="button" role="radio" aria-checked={color === v} aria-label={v} onClick={() => setColor(v)} className="grid size-8 place-items-center rounded-full max-sm:size-11">
               <span className={cn('size-6 rounded-full', color === v && 'ring-2 ring-ink ring-offset-2 ring-offset-surface')} style={{ background: v }} />
             </button>
