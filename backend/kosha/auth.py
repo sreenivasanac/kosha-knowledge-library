@@ -210,7 +210,7 @@ def _throttle(request: Request) -> deque:
     """The caller's recent failures; 429 once there are LOGIN_MAX_FAILURES
     within LOGIN_WINDOW_S. Append `time.monotonic()` to it on a failure."""
     # ponytail: in-process and keyed by the client address. `kosha serve`
-    # trusts X-Forwarded-For from 127.0.0.1 only, so behind a local reverse
+    # trusts X-Forwarded-For from KOSHA_TRUSTED_PROXIES only, so behind such a
     # proxy this is the real client; add `limit_req` in nginx as well (README).
     failures = _login_failures[request.client.host if request.client else "unknown"]
     now = time.monotonic()

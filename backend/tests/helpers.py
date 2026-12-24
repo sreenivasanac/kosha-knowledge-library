@@ -1,4 +1,16 @@
 """Short ways to say what a test is about, over the REST API."""
+from fastapi.testclient import TestClient
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+from kosha.app import app
+
+# What docker-compose.yml sets KOSHA_TRUSTED_PROXIES to.
+COMPOSE_PROXIES = "127.0.0.1,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8"
+
+
+def proxied(trusted: str, **kwargs) -> TestClient:
+    """The app as `kosha serve` runs it, asked by a reverse proxy at a Docker network's address."""
+    return TestClient(ProxyHeadersMiddleware(app, trusted_hosts=trusted), client=("172.18.0.1", 1), **kwargs)
 
 
 def category(client, name, parent=None, description=None, run=None) -> dict:

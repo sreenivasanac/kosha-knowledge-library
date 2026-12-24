@@ -161,6 +161,9 @@ class Settings(BaseSettings):
     kosha_trace_dir: Path = REPO_ROOT / "data" / "traces"
     # Send the session cookie over HTTPS only. Set KOSHA_COOKIE_SECURE=false for plain-http local use.
     kosha_cookie_secure: bool = True
+    # Reverse proxies whose X-Forwarded-For and X-Forwarded-Proto `kosha serve` believes: addresses and
+    # networks (CIDR), separated by commas. In Docker the proxy is not 127.0.0.1; docker-compose.yml sets it.
+    kosha_trusted_proxies: str = "127.0.0.1"
     # Local development: the API docs and schema are served without signing in.
     kosha_dev: bool = False
     # Official X API (optional; the daily sync does nothing without them).

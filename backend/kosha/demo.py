@@ -459,7 +459,12 @@ def reset(session: Session, path: Path) -> dict:
     from kosha.auth import verify_password
 
     env = get_settings()
-    kept = session.scalar(select(User.password_hash).where(User.email == env.kosha_demo_email.strip().lower()))
+    demo_email = env.kosha_demo_email.strip().lower()
+    # A demo has one account. Any other means a real library: KOSHA_DEMO set in the wrong .env, or the wrong database.
+    if session.scalar(select(func.count()).select_from(User).where(User.email != demo_email)):
+        raise BundleError("This database has another account than KOSHA_DEMO_EMAIL, so it may be a real library: nothing was changed. "
+                          "To make it a demo, start from an empty database and run demo-load")
+    kept = session.scalar(select(User.password_hash).where(User.email == demo_email))
     if kept and not verify_password(kept, env.kosha_demo_password):
         kept = None  # the published password was changed: hash the new one
     session.execute(text(f"SET LOCAL lock_timeout = '{RESET_LOCK_TIMEOUT_S}s'"))  # fail, rather than hang behind a stuck transaction
