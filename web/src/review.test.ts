@@ -1,6 +1,6 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { allPicked, canGoBack, destinationOf, exceptionsOf, isPicked, pick, pickAll, pickedCount, sendAll, sendOne, type Picks } from './review';
+import { allPicked, canGoBack, destinationOf, exceptionsOf, isPicked, keptOutside, pick, pickAll, pickedCount, sendAll, sendOne, type Picks } from './review';
 
 const posts = [1, 2, 3, 4].map((id) => ({ id, canGoBack: id !== 4 }));
 
@@ -21,14 +21,18 @@ describe('approving with a few exceptions', () => {
     expect(destinationOf(sendAll(p, 'uncategorized'), 2, true)).toBe('uncategorized');
   });
   it('offers the way back only where it changes something', () => {
-    const post = (previous: string[] | null, stays: boolean, ...paths: string[][]) => ({ diff: { previous, previous_stays: stays }, categories: paths.map((path) => ({ path })) });
-    expect(canGoBack(post(['Cooking'], true, ['AI', 'RAG']), ['AI'])).toBe(true);
-    expect(canGoBack(post(['AI'], true, ['AI', 'RAG']), ['AI'])).toBe(true); // it went deeper
-    expect(canGoBack(post(['AI', 'RAG'], true, ['AI', 'RAG'], ['AI', 'Agents']), ['AI'])).toBe(true);
-    expect(canGoBack(post(['AI', 'RAG'], true, ['AI', 'RAG'], ['Cooking']), ['AI'])).toBe(false); // what the run added is elsewhere
-    expect(canGoBack(post(['ai', 'rag'], true, ['AI', 'RAG']), ['AI'])).toBe(false);
-    expect(canGoBack(post(['Cooking'], false, ['AI']), ['AI'])).toBe(false);
-    expect(canGoBack(post(null, false, ['AI']), ['AI'])).toBe(false);
+    const post = (previous: string | null, ...categories: [string, ...string[]][]) => ({ diff: { previous_stable_id: previous }, categories: categories.map(([stable_id, ...path]) => ({ stable_id, path })) });
+    expect(canGoBack(post('cooking', ['rag', 'AI', 'RAG']), ['AI'])).toBe(true);
+    expect(canGoBack(post('ai', ['rag', 'AI', 'RAG']), ['AI'])).toBe(true); // it went deeper
+    expect(canGoBack(post('rag', ['rag', 'AI', 'RAG'], ['agents', 'AI', 'Agents']), ['AI'])).toBe(true);
+    // What the run added is elsewhere. Whatever the run calls the category now, it is the one the post had.
+    expect(canGoBack(post('rag', ['rag', 'AI', 'Retrieval'], ['cooking', 'Cooking']), ['AI'])).toBe(false);
+    expect(canGoBack(post(null, ['ai', 'AI']), ['AI'])).toBe(false);
+  });
+  it('knows what a post keeps outside the category', () => {
+    const categories = [{ stable_id: 'cooking', path: ['Cooking'] }, { stable_id: 'rag', path: ['AI', 'RAG'] }];
+    expect(keptOutside({ categories }, ['AI'])).toEqual([['Cooking']]);
+    expect(keptOutside({ categories: categories.slice(1) }, ['AI'])).toEqual([]);
   });
   it('goes from some to all, and from all to none', () => {
     const some = pick(allPicked(), 3);

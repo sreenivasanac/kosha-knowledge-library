@@ -102,14 +102,15 @@ class Filing:
         self.rows[d.item_id]["human_decisions"].append({"id": d.id, "kind": d.target_kind, "decision": d.decision, "path": path, "role": d.role})
 
     def _compare(self, session: Session, user_id: int, run_id: int, changes: dict) -> None:
-        """Where each item was: the path is that of the other run."""
+        """Where each item was: the path is that of the other run, the stable id that of
+        the same category in the run shown (which may have renamed it, or made it again)."""
         before = {changes[i][1] for i in self.rows if i in changes and changes[i][1]}
         old_run = session.scalar(select(Category.run_id).where(Category.id.in_(before)).limit(1)) if before else None
         held: dict[int, list[int]] = defaultdict(list)
         if old_run is not None:
             old, new = (load(session, get_run(session, user_id, i)) for i in (old_run, run_id))
             keys = shared_keys(new, old)
-            stays = {keys[i] for i in new.category_by_id}
+            here = {keys[c.id]: stable_id for stable_id, c in new.categories.items()}
             for item_id, category_id in session.execute(select(ItemCategory.item_id, ItemCategory.category_id).where(
                     ItemCategory.run_id == old_run, ItemCategory.item_id.in_(self.rows)).order_by(ItemCategory.category_id)):
                 held[item_id].append(category_id)
@@ -117,8 +118,8 @@ class Filing:
         for item_id, row in self.rows.items():
             status, previous = changes.get(item_id, ("same", None))
             has = {keys[c["category_id"]] for c in row["categories"]} if previous else set()
-            row["diff"] = {"status": status, "previous": names(previous) if previous else None, "previous_stays": bool(previous) and keys[previous] in stays,
-                           "lost": [{"path": names(i), "stays": keys[i] in stays} for i in held[item_id] if keys[i] not in has] if previous else []}
+            row["diff"] = {"status": status, "previous": names(previous) if previous else None, "previous_stable_id": here.get(keys[previous]) if previous else None,
+                           "lost": [{"path": names(i), "stable_id": here.get(keys[i])} for i in held[item_id] if keys[i] not in has] if previous else []}
 
     def path(self, category: Category) -> list[str]:
         return [self.categories[int(i)].name for i in str(category.path).split(".")]

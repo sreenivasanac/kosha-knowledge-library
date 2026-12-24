@@ -101,14 +101,14 @@ class HumanDecisionOut(BaseModel):
 
 class LostCategoryOut(BaseModel):
     path: list[str]
-    stays: bool  # the run shown has that category too
+    stable_id: str | None  # the same category in the run shown, when it has it
 
 
 class ItemDiffOut(BaseModel):
     # Of the main category, against `diff_against`; "second": that one is the same, and the item gained or lost another.
     status: Literal["same", "moved", "added", "removed", "second"]
     previous: list[str] | None = None
-    previous_stays: bool = False  # the run shown has that category too, so the item can go back to it
+    previous_stable_id: str | None = None  # the same category in the run shown, when it has it: the item can go back to it
     lost: list[LostCategoryOut] = []  # every category it had there and has no more
 
 

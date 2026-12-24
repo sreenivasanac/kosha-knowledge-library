@@ -50,6 +50,7 @@ export interface Taxonomy {
 }
 export interface ItemCategory {
   category_id: number;
+  stable_id: string;
   path: string[];
   role: 'primary' | 'secondary' | 'other';
   source: Provenance;
@@ -78,10 +79,10 @@ export interface ItemDiff {
   status: 'same' | 'moved' | 'added' | 'removed' | 'second';
   /** The main category it had. */
   previous: string[] | null;
-  /** The run shown has that category too, so the post can go back to it. */
-  previous_stays: boolean;
+  /** The same category in the run shown, when it has it: the post can go back to it. The run may call it something else. */
+  previous_stable_id: string | null;
   /** Every category it had in the library and has no more. */
-  lost: { path: string[]; stays: boolean }[];
+  lost: { path: string[]; stable_id: string | null }[];
 }
 export interface Run {
   id: number;

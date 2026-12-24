@@ -107,7 +107,7 @@ After a Jev stage, the attached answer can be tested by its name: `where p:>=0.9
 - Rows written by a pipeline carry `source='agent'`, or `classifier` from `score_labels`, and Jev's p as `confidence`.
 - An item has at most two categories (`max_categories` of the run). A label that finds no room is counted as `over_limit`.
 - What the owner filed by hand stays, and a category the owner took off an item is never put back. Both are kept as the owner's rulings and hold in every run.
-- Every write is one undo batch: `runs` with `action: "undo", batch: <id>` (or `POST /api/undo/<id>`). It puts back what agents, the scorer and imports had filed. What the owner ruled since then holds. Undoing a ruling takes back only the ruling: labels filed since stay.
+- Every write is one undo batch: `runs` with `action: "undo", batch: <id>` (or `POST /api/undo/<id>`). It puts back what agents, the scorer and imports had filed. What the owner ruled since then holds. Undoing a ruling takes back only the ruling: labels filed since stay, and a label the ruling took out returns only where the category limit leaves room.
 - A pipeline is at most 4,000 characters. For a long list of ids, save a set first (`as @name`).
 
 ### Category and facet changes (`taxonomy`)

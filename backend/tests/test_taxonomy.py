@@ -510,7 +510,7 @@ def test_a_second_category_counts_as_a_change(client, session, user, items):
         "run_id": run_id, "diff_against": active, "page_size": 100, **more}).json()["items"]}
     moved = listed(q="is:moved")
     assert {i: d["status"] for i, d in moved.items()} == {gains: "second", loses: "second", deeper: "moved"}
-    assert (moved[gains]["previous"], moved[gains]["previous_stays"]) == (["Cooking"], True)
+    assert (moved[gains]["previous"], moved[gains]["previous_stable_id"]) == (["Cooking"], tree(client)["Cooking"]["stable_id"])
     trial = next(r for r in client.get("/api/runs").json() if r["id"] == run_id)
     preview = client.post(f"/api/runs/{run_id}/promote", json={}).json()
     assert trial["moved"] == 3 and (preview["moved"], preview["second_changed"]) == (1, 2)
@@ -553,6 +553,27 @@ def test_an_exception_where_nothing_arrived_keeps_what_the_library_has(client, s
     assert all(d["decision"] == "pinned" for d in client.get(f"/api/items/{items[0]}").json()["human_decisions"])
 
 
+def test_a_renamed_category_is_the_same_one_in_a_comparison(client, session, user, items):
+    ai = category(client, "AI")["id"]
+    category(client, "RAG", ai), category(client, "Cooking")
+    agent_files(session, user, "AI/RAG", items[:1], "primary")
+    run_id = runs.start(session, user.id, "try", "embedding").id
+    client.patch(f"/api/taxonomy/categories/{tree(client, run_id)['AI/RAG']['id']}", params={"run_id": run_id}, json={"name": "Retrieval"})
+    agent_files(session, user, "AI/Retrieval", items[:1], "primary", run_id=run_id), agent_files(session, user, "Cooking", items[:1], "secondary", run_id=run_id)
+    page = client.get("/api/items", params={"run_id": run_id, "diff_against": taxonomy.active_run_id(session, user.id), "page_size": 100}).json()
+    found = next(i for i in page["items"] if i["id"] == items[0])
+    assert (found["diff"]["status"], found["diff"]["previous"]) == ("second", ["AI", "RAG"])
+    assert found["diff"]["previous_stable_id"] == found["categories"][0]["stable_id"]  # by name it would look like a move
+
+
+def test_undoing_a_rejection_in_a_trial_leaves_the_library_alone(client, session, user, items, trial):
+    """The rejection changed the trial only, so its undo may not put old labels back anywhere else."""
+    done = client.post(f"/api/runs/{trial}/review", json={"category_id": tree(client, trial)["AI"]["id"], "verdict": "rejected"}).json()
+    agent_files(session, user, "Cooking", items[3:], "primary")
+    assert client.post(f"/api/undo/{done['undo_batch_id']}").status_code == 204
+    assert filed(client, items[3]) == {"Cooking": ("primary", "agent")} and in_run(client, trial, items[3]) == ["AI"]
+
+
 def test_a_category_made_again_at_the_same_path_can_be_gone_back_to(client, session, user, items):
     category(client, "Cooking")
     agent_files(session, user, "Cooking", items[:1], "primary")
@@ -561,7 +582,14 @@ def test_a_category_made_again_at_the_same_path_can_be_gone_back_to(client, sess
     agent_files(session, user, "AI", items[:1], "primary", run_id=run_id)
     page = client.get("/api/items", params={"run_id": run_id, "diff_against": taxonomy.active_run_id(session, user.id), "page_size": 100}).json()
     found = next(i["diff"] for i in page["items"] if i["id"] == items[0])
-    assert (found["status"], found["previous"], found["previous_stays"]) == ("moved", ["Cooking"], True)
+    assert (found["status"], found["previous"]) == ("moved", ["Cooking"])
+    # The id is the run's own, so that keeping the post there works in the run and after its promotion.
+    here = tree(client, run_id)["cooking"]["stable_id"]
+    assert found["previous_stable_id"] == here != tree(client)["Cooking"]["stable_id"]
+    decide(client, items[0], run=run_id, target_stable_id=here, role="primary")
+    assert in_run(client, run_id, items[0]) == ["cooking", "AI"]
+    assert switch(client, f"/api/runs/{run_id}/promote")[0]["missing_targets"] == []
+    assert filed(client, items[0])["cooking"] == ("primary", "human")
 
 
 def test_changed_posts_that_arrived_nowhere_can_be_listed(client, session, user, items):
@@ -575,7 +603,7 @@ def test_changed_posts_that_arrived_nowhere_can_be_listed(client, session, user,
     against = {"run_id": run_id, "diff_against": taxonomy.active_run_id(session, user.id), "page_size": 100}
     found = {i["id"]: i["diff"] for i in client.get("/api/items", params={**against, "no_arrival": True}).json()["items"]}
     assert found.keys() == {loses, swaps}
-    assert found[loses]["lost"] == [{"path": ["Cooking"], "stays": True}] and found[swaps]["lost"] == []
+    assert found[loses]["lost"] == [{"path": ["Cooking"], "stable_id": tree(client)["Cooking"]["stable_id"]}] and found[swaps]["lost"] == []
     assert client.get("/api/items", params={"run_id": run_id, "no_arrival": True}).status_code == 422
 
 

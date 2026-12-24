@@ -18,7 +18,7 @@ import { DOUBTFUL_BELOW } from './constants';
 import { shortDate, usd } from './format';
 import { PageHeader } from './PageHeader';
 import type { ProposedOpen as Open, ProposedSearch, ProposedShow as Show } from './nav';
-import { allPicked, canGoBack, destinationOf, exceptionsOf, isPicked, pick, pickAll, pickedCount, sendAll, sendOne, type Destination } from './review';
+import { allPicked, canGoBack, destinationOf, exceptionsOf, isPicked, keptOutside, pick, pickAll, pickedCount, sendAll, sendOne, type Destination } from './review';
 import { closeOverlay, getState, openOverlay, setState, toast, toastError } from './store';
 import { categoryToken, flattenCategories, runsQuery, showPath, taxonomyQuery, type FlatCategory, type ItemCategory, type PromotePreview, type Run } from './taxonomy';
 import { ErrorNote, Hint, Keys, Modal, useBindings, usePageHandlers } from './ui';
@@ -269,16 +269,19 @@ function ReviewPane({ run, active, show, page, go, keys, category, onNext }: Pan
                   <span className="text-ink-2">They go</span>
                   <NativeSelect className="min-w-0 max-sm:[&>select]:h-11" value={picks.to} onChange={(e) => setPicks(sendAll(picks, e.target.value as Destination))}>
                     <NativeSelectOption value="previous">Back where they were</NativeSelectOption>
-                    <NativeSelectOption value="uncategorized">To Uncategorized</NativeSelectOption>
+                    <NativeSelectOption value="uncategorized">Out of {name}</NativeSelectOption>
                   </NativeSelect>
                 </label>
               )}
+              {picked < total && <p className="w-full text-ink-2">This holds in your library too, as soon as you approve.</p>}
             </div>
           )}
           <ul aria-label="Posts" className={cn('divide-y divide-line border-t border-line', posts.isPlaceholderData && 'opacity-60')}>
             {posts.data.items.map((item) => {
               const on = isPicked(picks, item.id);
               const back = goesBack(item);
+              const kept = keptOutside(item, category.path);
+              const out = kept.length ? `Leaves ${name}, stays in ${kept.map(showPath).join(' and ')}` : 'Goes to Uncategorized';
               return (
                 <li key={item.id} className="flex items-start gap-3 px-4 py-2.5">
                   {!verdict && <Checkbox className="mt-1 border-ink-3 max-sm:after:-inset-3.5" aria-label={`Select the post by ${item.author.name ?? item.author.handle ?? 'an unknown author'}`} checked={on} onCheckedChange={() => toggle(item)} />}
@@ -287,15 +290,12 @@ function ReviewPane({ run, active, show, page, go, keys, category, onNext }: Pan
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 empty:hidden">
                       <DiffBadge item={item} />
                       {!verdict && !on && (back ? (
-                        <label className="flex min-w-0 max-w-full items-center gap-2 text-sm">
-                          <span className="shrink-0 text-ink-2">Goes to</span>
-                          <NativeSelect className="min-w-0 max-sm:[&>select]:h-11" value={destinationOf(picks, item.id, back)} onChange={(e) => setPicks(sendOne(picks, item.id, e.target.value as Destination))}>
-                            <NativeSelectOption value="previous">{showPath(item.diff!.previous!)}</NativeSelectOption>
-                            <NativeSelectOption value="uncategorized">Uncategorized</NativeSelectOption>
-                          </NativeSelect>
-                        </label>
+                        <NativeSelect aria-label="Where this post goes" className="min-w-0 max-w-full text-sm max-sm:[&>select]:h-11" value={destinationOf(picks, item.id, back)} onChange={(e) => setPicks(sendOne(picks, item.id, e.target.value as Destination))}>
+                          <NativeSelectOption value="previous">Goes back to {showPath(item.diff!.previous!)}</NativeSelectOption>
+                          <NativeSelectOption value="uncategorized">{out}</NativeSelectOption>
+                        </NativeSelect>
                       ) : (
-                        <span className="text-sm text-ink-2">Goes to Uncategorized</span>
+                        <span className="text-sm text-ink-2">{out}</span>
                       ))}
                     </div>
                   </div>
@@ -317,9 +317,9 @@ function ReviewPane({ run, active, show, page, go, keys, category, onNext }: Pan
 function RulingRow({ item, run, doubt }: { item: Item; run: Run; doubt?: ItemCategory }) {
   const [ruled, setRuled] = useState<{ text: string; batch: number } | null>(null);
   const rule = useMutation({
-    // A category of the run is named by its path there; the one the post had before, by its path in the library.
-    mutationFn: (r: { decision: 'pinned' | 'rejected'; path: string[]; text: string; role?: ItemCategory['role'] }) =>
-      api<{ undo_batch_id: number }>(`/api/items/${item.id}/decisions${doubt ? `?run_id=${run.id}` : ''}`, { method: 'POST', body: { decision: r.decision, path: r.path, role: r.role } }),
+    // By the run's own id: the run may have renamed the category, or made it again.
+    mutationFn: (r: { decision: 'pinned' | 'rejected'; id: string; text: string; role?: ItemCategory['role'] }) =>
+      api<{ undo_batch_id: number }>(`/api/items/${item.id}/decisions?run_id=${run.id}`, { method: 'POST', body: { decision: r.decision, target_stable_id: r.id, role: r.role } }),
     onSuccess: ({ undo_batch_id: batch }, { text }) => {
       setRuled({ text, batch });
       setState({ undoStack: [...getState().undoStack, batch] });
@@ -327,12 +327,12 @@ function RulingRow({ item, run, doubt }: { item: Item; run: Run; doubt?: ItemCat
     },
     onError: toastError,
   });
-  const { status, previous, previous_stays, lost = [] } = item.diff ?? {};
+  const { status, previous, previous_stable_id: stays, lost = [] } = item.diff ?? {};
   const was = showPath(previous ?? []);
   const now = item.categories?.[0];
   // What it can keep: its main category; or, when that is the same, each one it loses beside it.
-  const keep = status === 'second' ? lost.filter((l) => l.stays).map((l) => ({ path: l.path, role: 'secondary' as const })) : previous && previous_stays ? [{ path: previous, role: 'primary' as const }] : [];
-  const text = status === 'second' ? `Stays in ${was}, no longer in ${lost.map((l) => showPath(l.path)).join(' or ')}` : `Was in ${was}${previous_stays ? '' : ', which this run does not have'}${now ? `, now in ${showPath(now.path)}` : ''}`;
+  const keep = status === 'second' ? lost.flatMap((l) => (l.stable_id ? [{ id: l.stable_id, path: l.path, role: 'secondary' as const }] : [])) : previous && stays ? [{ id: stays, path: previous, role: 'primary' as const }] : [];
+  const text = status === 'second' ? `Stays in ${was}, no longer in ${lost.map((l) => showPath(l.path)).join(' or ')}` : `Was in ${was}${stays ? '' : ', which this run does not have'}${now ? `, now in ${showPath(now.path)}` : ''}`;
   return (
     <li className="space-y-1.5 px-4 py-2.5">
       <PostText item={item} />
@@ -356,16 +356,16 @@ function RulingRow({ item, run, doubt }: { item: Item; run: Run; doubt?: ItemCat
           <span className="ml-auto flex gap-2 empty:hidden max-sm:w-full max-sm:*:flex-1">
             {doubt ? (
               <>
-                <Button variant="outline" className="max-sm:h-11" disabled={rule.isPending} onClick={() => rule.mutate({ decision: 'pinned', path: doubt.path, role: doubt.role, text: 'Pinned here' })}>
+                <Button variant="outline" className="max-sm:h-11" disabled={rule.isPending} onClick={() => rule.mutate({ decision: 'pinned', id: doubt.stable_id, role: doubt.role, text: 'Pinned here' })}>
                   <Check className="text-ok" /> Keep here
                 </Button>
-                <Button variant="outline" className="max-sm:h-11" disabled={rule.isPending} onClick={() => rule.mutate({ decision: 'rejected', path: doubt.path, text: `Not in ${doubt.path.at(-1)}` })}>
+                <Button variant="outline" className="max-sm:h-11" disabled={rule.isPending} onClick={() => rule.mutate({ decision: 'rejected', id: doubt.stable_id, text: `Not in ${doubt.path.at(-1)}` })}>
                   <X className="text-danger" /> Not here
                 </Button>
               </>
             ) : (
-              keep.map(({ path, role }) => (
-                <Button key={path.join('/')} variant="outline" className="max-sm:h-11" disabled={rule.isPending} onClick={() => rule.mutate({ decision: 'pinned', path, role, text: `Stays in ${path.at(-1)}` })}>
+              keep.map(({ id, path, role }) => (
+                <Button key={id} variant="outline" className="max-sm:h-11" disabled={rule.isPending} onClick={() => rule.mutate({ decision: 'pinned', id, role, text: `Stays in ${path.at(-1)}` })}>
                   Keep in {path.at(-1)}
                 </Button>
               ))

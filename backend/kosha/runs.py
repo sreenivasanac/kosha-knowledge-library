@@ -260,12 +260,13 @@ def review(session: Session, user_id: int, run: OrganizationRun, category_id: in
     # Only an exception can take out what the library has there as well, and only when it is sent out of every category.
     out_of = {i: inside[i] if verdict == "approved" and where == "uncategorized" else arrived.get(i, []) for i, where in moving.items()}
     marks = (run.params or {}).get("review", {})
-    before = {**snapshot(session, user_id, list(moving), [run.id, active.run.id], rulings=verdict == "approved" and bool(moving)), "review": marks}
+    ruled = verdict == "approved" and bool(moving)  # a ruling shows in the library too; anything else changes this run only
+    before = {**snapshot(session, user_id, list(moving), [run.id, active.run.id] if ruled else [run.id], rulings=ruled), "review": marks}
     # Where each item goes back to: its main category in the library, when this run has it and that is not where it is now.
     main, here = _main_categories(session, user_id, active.run.id), {keys[c.id]: s for s, c in loaded.categories.items()}
     home = {i: here.get(keys[main[i]]) for i, where in moving.items() if where == "previous" and i in main}
     home = {i: s for i, s in home.items() if s and s not in out_of[i]}
-    if verdict == "approved" and moving:
+    if ruled:
         for item_id in moving:
             for stable_id in out_of[item_id]:
                 decide(session, user_id, [item_id], loaded, kind="category", decision="rejected", stable_id=stable_id)
