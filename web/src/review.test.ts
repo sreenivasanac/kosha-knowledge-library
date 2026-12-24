@@ -27,9 +27,9 @@ describe('approving with a few exceptions', () => {
     expect(pickedCount(pickAll(all, 4), 4)).toBe(0);
     expect(exceptionsOf(pick(pickAll(all, 4), 3), posts).map((e) => e.item_id)).toEqual([1, 2, 4]);
   });
-  it('every post is either approved or an exception, whatever was clicked', () => {
+  it('every post is either approved or an exception, whatever was clicked', async () => {
     const step = fc.oneof(fc.constant('all' as const), fc.integer({ min: 1, max: 6 }));
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(step, { maxLength: 30 }), (steps) => {
         const every = [1, 2, 3, 4, 5, 6].map((id) => ({ id, canGoBack: true }));
         const p = steps.reduce<Picks>((s, x) => (x === 'all' ? pickAll(s, every.length) : pick(s, x)), allPicked());

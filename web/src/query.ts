@@ -42,7 +42,7 @@ export function tokenize(input: string): Token[] {
         if (ch === quote) quote = null;
       } else if (ch === '"' || (ch === '/' && i === start)) {
         quote = ch;
-      } else if (/[\s(),]/.test(ch)) {
+      } else if (/[\s()]/.test(ch)) {
         break;
       }
       i++;

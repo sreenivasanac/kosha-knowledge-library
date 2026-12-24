@@ -17,9 +17,9 @@ describe('a sitting with the questions', () => {
   it('shows a reopened question as open again', () => {
     expect(mergeSitting([answered(1)[1]], open(1), new Map([answered(1)]))).toEqual(open(1));
   });
-  it('holds every open and every handled question exactly once', () => {
+  it('holds every open and every handled question exactly once', async () => {
     const ids = fc.uniqueArray(fc.integer({ min: 1, max: 12 }));
-    fc.assert(
+    await fc.assert(
       fc.property(ids, ids, ids, (before, now, done) => {
         const handled = new Map(done.filter((id) => before.includes(id)).map(answered));
         const result = mergeSitting(open(...before), open(...now), handled).map((q) => q.id);
