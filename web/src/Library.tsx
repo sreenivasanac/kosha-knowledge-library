@@ -139,7 +139,7 @@ function Toolbar({ s, total }: { s: ReturnType<typeof withDefaults>; total: numb
       <Button variant="ghost" className="px-2 max-sm:px-1.5" disabled={!caps.savedViews} title={caps.savedViews ? 'Save this search as a view' : 'Saved views are not available on this server yet'} onClick={() => openOverlay({ kind: 'saveView' })}>
         <BookmarkPlus size={15} /> <span className="max-md:sr-only">Save view</span>
       </Button>
-      <NativeSelect aria-label="Sort" className="min-w-0 max-w-40 shrink max-sm:flex-1 max-sm:basis-0 max-sm:[&>select]:pr-7" value={s.sort} onChange={(e) => setSearch({ sort: e.target.value, page: undefined })}>
+      <NativeSelect aria-label="Sort" className="min-w-0 max-w-40 shrink max-sm:min-w-[8.8rem] max-sm:flex-1 max-sm:basis-0 max-sm:[&>select]:pr-7" value={s.sort} onChange={(e) => setSearch({ sort: e.target.value, page: undefined })}>
         {SORTS.map((o) => (
           <NativeSelectOption key={o.value} value={o.value}>
             {o.label}
@@ -346,7 +346,7 @@ export function Library({ archived = false }: { archived?: boolean }) {
         {!archived && triage && <StateFilter q={s.q} />}
       </header>
 
-      <main className="pt-3" aria-label={archived ? 'Archive' : 'Library'}>
+      <section className="pt-3" aria-label={archived ? 'Archive' : 'Library'}>
         {archived && <ArchiveTools />}
         {fresh && data.notice && (
           <p role="status" className={`${COLUMN} mb-3 rounded-md border border-line bg-surface px-3 py-2 text-sm text-ink-2`}>
@@ -370,7 +370,7 @@ export function Library({ archived = false }: { archived?: boolean }) {
         )}
         {data && data.pages > 1 && <Pagination page={s.page} pages={data.pages} size={s.size} view={s.view} />}
         {data && data.pages <= 1 && data.total > 25 && <Pagination page={1} pages={1} size={s.size} view={s.view} />}
-      </main>
+      </section>
     </div>
   );
 }

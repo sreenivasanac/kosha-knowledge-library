@@ -6,7 +6,7 @@ import pytest
 from hypothesis import HealthCheck, given
 from hypothesis import settings as hyp
 from hypothesis import strategies as st
-from sqlalchemy import func, insert, select, text
+from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from kosha import runs
@@ -494,6 +494,25 @@ def test_a_post_moved_deeper_goes_back_up(client, session, user, items, body):
     done = client.post(f"/api/runs/{run_id}/review", json={"category_id": tree(client, run_id)["AI"]["id"], **body, **(
         {"exceptions": [{"item_id": items[0]}]} if "exceptions" in body else {})}).json()
     assert in_run(client, run_id, items[0]) == ["AI"] and (done["moved_back"], done["uncategorized"]) == (1, 0)
+
+
+def test_a_trials_categories_say_how_many_doubtful_posts_they_hold(client, session, user, items):
+    unsure, unsure_twice, sure, agents = items
+    ai = category(client, "AI")["id"]
+    category(client, "RAG", ai), category(client, "Agents", ai), category(client, "Cooking")
+    run_id = runs.start(session, user.id, "try", "embedding").id
+    agent_files(session, user, "AI/RAG", [unsure, unsure_twice], "primary", run_id=run_id, confidence=0.7)
+    agent_files(session, user, "AI/Agents", [unsure_twice], "secondary", run_id=run_id, confidence=0.6)
+    agent_files(session, user, "Cooking", [sure], "primary", run_id=run_id, confidence=0.95)
+    session.execute(update(ItemCategory).where(ItemCategory.run_id == run_id).values(source="classifier"))
+    session.commit()
+    agent_files(session, user, "Cooking", [agents], "primary", run_id=run_id, confidence=0.5)  # not the classifier's doubt
+
+    t = tree(client, run_id)
+    assert {p: t[p]["doubtful"] for p in t} == {"AI": 2, "AI/Agents": 1, "AI/RAG": 2, "Cooking": 0}
+    for path in t:  # the number is that of the posts the Doubtful view lists for the category
+        found = client.get("/api/items", params={"run_id": run_id, "q": f"category:{path} origin:classifier conf:<0.9"}).json()
+        assert found["total"] == t[path]["doubtful"], path
 
 
 def test_a_second_category_counts_as_a_change(client, session, user, items):

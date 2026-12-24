@@ -38,15 +38,20 @@ router = APIRouter(tags=["taxonomy"])
 def category_tree(session: Session, user_id: int, loaded: taxonomy.Loaded, against: int | None = None) -> list[dict]:
     """The categories as nested nodes with item counts (an item in two
     categories of one branch counts once there). With `against`, what each
-    gains and loses compared with that run."""
+    gains and loses compared with that run, and how many doubtful items it holds."""
     held: dict[int, set[int]] = defaultdict(set)
-    for category_id, item_id in session.execute(select(ItemCategory.category_id, ItemCategory.item_id).join(
+    unsure: dict[int, set[int]] = defaultdict(set)
+    for category_id, item_id, is_unsure in session.execute(select(ItemCategory.category_id, ItemCategory.item_id, runs.UNSURE).join(
             Item, Item.id == ItemCategory.item_id).where(ItemCategory.run_id == loaded.run.id, Item.user_id == user_id, *runs.VISIBLE)):
         held[category_id].add(item_id)
+        if is_unsure:
+            unsure[category_id].add(item_id)
     inside: dict[int, set[int]] = defaultdict(set)
+    doubtful: dict[int, set[int]] = defaultdict(set)
     for c in loaded.categories.values():
         for ancestor in str(c.path).split("."):
             inside[int(ancestor)] |= held[c.id]
+            doubtful[int(ancestor)] |= unsure[c.id]
     compared = runs.gains_and_losses(session, user_id, loaded.run.id, against) if against else None
     marks = (loaded.run.params or {}).get("review", {})
     nodes, roots = {}, []
@@ -56,7 +61,7 @@ def category_tree(session: Session, user_id: int, loaded: taxonomy.Loaded, again
                 "own_count": len(held[c.id]), "children": []}
         if compared:
             gained, lost, fresh = compared
-            node |= {"gained": gained[c.id], "lost": lost[c.id], "is_new": c.id in fresh, "review": marks.get(stable_id)}
+            node |= {"gained": gained[c.id], "lost": lost[c.id], "doubtful": len(doubtful[c.id]), "is_new": c.id in fresh, "review": marks.get(stable_id)}
         nodes[c.id] = node
         (nodes[c.parent_id]["children"] if c.parent_id else roots).append(node)
     return roots

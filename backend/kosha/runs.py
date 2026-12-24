@@ -10,7 +10,7 @@ import hashlib
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from kosha import trace_store
@@ -68,10 +68,12 @@ def _count(session: Session, user_id: int, *where) -> int:
     return session.scalar(select(func.count()).select_from(Item).where(Item.user_id == user_id, *VISIBLE, *where)) or 0
 
 
+UNSURE = and_(ItemCategory.source == "classifier", ItemCategory.confidence < DEFAULT_DOUBTFUL_BELOW)  # a filing the scorer was not sure of
+
+
 def doubtful(run_id: int):
     """Items the scorer filed, but not surely."""
-    return Item.id.in_(select(ItemCategory.item_id).where(ItemCategory.run_id == run_id, ItemCategory.source == "classifier",
-                                                          ItemCategory.confidence < DEFAULT_DOUBTFUL_BELOW))
+    return Item.id.in_(select(ItemCategory.item_id).where(ItemCategory.run_id == run_id, UNSURE))
 
 
 def status(session: Session, user_id: int, run: OrganizationRun) -> dict:

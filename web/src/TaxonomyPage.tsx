@@ -228,10 +228,10 @@ export function TaxonomyPage() {
   const close = () => go({});
 
   /** One column wide, a row leads to another screen. */
-  const opens = <ChevronRight size={16} aria-hidden className="shrink-0 text-ink-3 @min-[45rem]:hidden" />;
+  const opens = <ChevronRight size={16} aria-hidden className="shrink-0 text-ink-3 @min-[44rem]:hidden" />;
   const pane = (title: string, body: ReactNode, action?: ReactNode) => (
     <section aria-label={title} className="rounded-lg border border-line bg-surface p-4">
-      <Button variant="ghost" className="-ml-2 mb-1 h-11 px-2 @min-[45rem]:hidden" onClick={close}>
+      <Button variant="ghost" className="-ml-2 mb-1 h-11 px-2 @min-[44rem]:hidden" onClick={close}>
         <ChevronLeft size={16} /> {isFacets ? 'All facets' : 'All categories'}
       </Button>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
@@ -258,9 +258,9 @@ export function TaxonomyPage() {
       </div>
 
       {query.isPending ? (
-        <div className="grid grid-cols-1 gap-4 @min-[45rem]:grid-cols-[minmax(17rem,26rem)_minmax(20rem,30rem)]" aria-busy="true" aria-label="Loading">
+        <div className="grid grid-cols-1 gap-4 @min-[44rem]:grid-cols-[minmax(17rem,26rem)_minmax(20rem,30rem)]" aria-busy="true" aria-label="Loading">
           <Skeleton className="h-[28rem] rounded-lg" />
-          <Skeleton className="h-[28rem] rounded-lg @max-[45rem]:hidden" />
+          <Skeleton className="h-[28rem] rounded-lg @max-[44rem]:hidden" />
         </div>
       ) : query.error ? (
         <ErrorNote error={query.error} retry={() => void query.refetch()} />
@@ -273,8 +273,8 @@ export function TaxonomyPage() {
           </Button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 items-start gap-4 @min-[45rem]:grid-cols-[minmax(17rem,26rem)_minmax(20rem,30rem)]">
-          <div className={cn('rounded-lg border border-line bg-surface', open != null && '@max-[45rem]:hidden')}>
+        <div className="grid grid-cols-1 items-start gap-4 @min-[44rem]:grid-cols-[minmax(17rem,26rem)_minmax(20rem,30rem)]">
+          <div className={cn('rounded-lg border border-line bg-surface', open != null && '@max-[44rem]:hidden')}>
             {isFacets ? (
               <ul aria-label="Facets" className="divide-y divide-line">
                 {facets.map((f) => (
@@ -295,7 +295,7 @@ export function TaxonomyPage() {
             ) : (
               <>
                 {all.length > 8 && <Input aria-label="Filter categories" placeholder="Filter categories" className="m-2 w-[calc(100%-1rem)] max-sm:h-11" value={filter} onChange={(e) => setFilter(e.target.value)} />}
-                <ul aria-label="Categories" className="max-h-[70dvh] overflow-y-auto pb-2 @max-[45rem]:max-h-none">
+                <ul aria-label="Categories" className="max-h-[70dvh] overflow-y-auto pb-2 @max-[44rem]:max-h-none">
                   {shown.length === 0 && <li className="px-4 py-2 text-sm text-ink-2">No category matches.</li>}
                   {shown.map((c) => (
                     <li key={c.id}>
@@ -355,7 +355,7 @@ export function TaxonomyPage() {
               </>,
             )
           ) : (
-            <p className="rounded-lg border border-dashed border-line px-6 py-10 text-center text-sm text-ink-2 @max-[45rem]:hidden">{isFacets ? 'Choose a facet to edit it.' : 'Choose a category to edit it.'}</p>
+            <p className="rounded-lg border border-dashed border-line px-6 py-10 text-center text-sm text-ink-2 @max-[44rem]:hidden">{isFacets ? 'Choose a facet to edit it.' : 'Choose a category to edit it.'}</p>
           )}
         </div>
       )}

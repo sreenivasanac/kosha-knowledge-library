@@ -83,7 +83,7 @@ These five are the scale. A size written as a one-off value (`text-[0.933rem]`) 
 - **A ruling** of the owner (pinned here, ruled out there) shows in the reader under "Your rulings" with "Take back". Nothing an agent did looks like a ruling.
 - **Organize** asks one question at a time: "Question 2 of 6" with a segment bar, option cards with a description, a note field that is always there, Skip, and previous and next. The number keys pick an option, `j` and `k` move, Cmd+Enter sends. No Markdown editor.
 - **Proposed** shows a trial by category. Everything is ticked; unticking a post opens "Goes to" on that row (its previous category or Uncategorized), and one control sets it for all unticked posts. The approve button counts them ("Approve 18 of 20"); the one filled button is "Promote run".
-- Screens are laid out by container width in rem. Only the shell uses the window's width, in em; its sidebar shows from 60em.
+- Screens are laid out by container width in rem. Only the shell uses the window's width, in em; its sidebar shows from 60em. A page's own breakpoint is at most 44rem, what is left beside the sidebar there; a larger one goes to one pane, back to two and to one again as the window narrows.
 - Fields are 16 px on a phone, or iOS zooms the page when one gets the focus.
 
 ## Motion

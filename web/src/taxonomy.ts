@@ -16,6 +16,8 @@ export interface CategoryNode {
   /** Filled for a trial run: what it adds to and takes from this category, against the active run. */
   gained?: number;
   lost?: number;
+  /** Posts here, or inside it, that the classifier filed without being sure. */
+  doubtful?: number;
   is_new?: boolean;
   review?: 'approved' | 'rejected' | null;
   children: CategoryNode[];

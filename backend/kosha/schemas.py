@@ -238,6 +238,7 @@ class CategoryNode(BaseModel):
     # A trial run only, against the active one.
     gained: int | None = None
     lost: int | None = None
+    doubtful: int | None = None  # items here, or inside it, that the classifier filed without being sure
     is_new: bool = False
     review: Literal["approved", "rejected"] | None = None
     children: list["CategoryNode"] = []

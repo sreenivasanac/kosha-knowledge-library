@@ -359,7 +359,7 @@ export function Shell() {
       </aside>
       {mobileNav && <div className="fixed inset-0 z-30 bg-black/40 lg:hidden" onClick={() => setState({ mobileNav: false })} />}
       {/* On a wide screen the page makes room for the drawer, so the reading column recentres without changing width (nothing reflows). */}
-      <div id="page" className={`${sidebarOpen ? 'lg:pl-64' : 'lg:pl-12'} ${drawerItem != null ? 'min-[1400px]:pr-(--drawer-w)' : ''} ${demo ? '[--banner-h:3rem] sm:[--banner-h:1.75rem]' : ''}`}>
+      <main id="page" className={`${sidebarOpen ? 'lg:pl-64' : 'lg:pl-12'} ${drawerItem != null ? 'min-[1400px]:pr-(--drawer-w)' : ''} ${demo ? '[--banner-h:3rem] sm:[--banner-h:1.75rem]' : ''}`}>
         {demo && (
           // Pinned while the page scrolls. Its height is fixed (two lines on a phone, one above) so the sticky headers below can start under it.
           <p role="note" className="sticky top-0 z-20 flex h-(--banner-h) flex-wrap content-center items-center justify-center gap-x-2 overflow-hidden border-b border-line bg-accent px-3 py-1 text-center text-xs">
@@ -370,7 +370,7 @@ export function Shell() {
           </p>
         )}
         <Outlet />
-      </div>
+      </main>
       {drawerItem != null && <Drawer id={drawerItem} onClose={() => setSearch({ item: undefined })} />}
       <Overlays />
       <Toasts />

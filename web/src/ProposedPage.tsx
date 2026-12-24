@@ -117,7 +117,7 @@ function Pane({ title, about, back, children }: { title: string; about?: ReactNo
   return (
     <>
       <div className="space-y-1 px-4 pt-3">
-        <Button variant="ghost" className="-ml-2 h-11 px-2 @min-[52rem]:hidden" onClick={back}>
+        <Button variant="ghost" className="-ml-2 h-11 px-2 @min-[44rem]:hidden" onClick={back}>
           <ChevronLeft size={16} /> All categories
         </Button>
         <h2 className="break-words font-semibold">{title}</h2>
@@ -229,7 +229,7 @@ function ReviewPane({ run, active, show, page, go, keys, category, onNext }: Pan
           <>
             <Button variant="outline" className="max-sm:h-11 max-sm:flex-1" disabled={!canApprove} onClick={approve}>
               <Check className="text-ok" /> {total === 0 ? 'Approve' : picked === total ? `Approve all ${n(total)}` : `Approve ${n(picked)} of ${n(total)}`}
-              <span className="@max-[52rem]:hidden"><Keys keys={bindings['proposed.approveTree']} /></span>
+              <span className="@max-[44rem]:hidden"><Keys keys={bindings['proposed.approveTree']} /></span>
             </Button>
             <DropdownMenu>
               <DropdownMenuTrigger disabled={!canReject} render={<Button variant="outline" className="max-sm:h-11 max-sm:flex-1" title={canReject ? undefined : 'This run put nothing here'} />}>
@@ -265,7 +265,7 @@ function ReviewPane({ run, active, show, page, go, keys, category, onNext }: Pan
                 {picked === total ? 'All selected' : `${n(total - picked)} not selected`}
               </label>
               {picked < total && (
-                <label className="flex min-w-0 items-center gap-2 @min-[52rem]:ml-auto">
+                <label className="flex min-w-0 items-center gap-2 @min-[44rem]:ml-auto">
                   <span className="text-ink-2">They go</span>
                   <NativeSelect className="min-w-0 max-sm:[&>select]:h-11" value={picks.to} onChange={(e) => setPicks(sendAll(picks, e.target.value as Destination))}>
                     <NativeSelectOption value="previous">Back where they were</NativeSelectOption>
@@ -420,7 +420,7 @@ const DOUBTFUL = `origin:classifier conf:<${DOUBTFUL_BELOW}`;
 const NO_LONGER_FILED = 'is:moved -state:placed';
 const CHANGED = 'is:moved';
 const NO_ARRIVAL_LABEL = 'No new category';
-const GRID = 'grid grid-cols-1 items-start gap-4 @min-[52rem]:grid-cols-[minmax(18rem,24rem)_minmax(0,1fr)]';
+const GRID = 'grid grid-cols-1 items-start gap-4 @min-[44rem]:grid-cols-[clamp(18rem,40%,24rem)_minmax(0,1fr)]';
 
 const openOf = (row: FlatCategory | { open: Open }): Open => ('open' in row ? row.open : row.id);
 
@@ -461,17 +461,17 @@ function ByCategory({ run, active, show, cat, page, go }: { run: Run; active: nu
     return (
       <div className={GRID} aria-busy="true" aria-label="Loading the run">
         <Skeleton className="h-[28rem] rounded-lg" />
-        <Skeleton className="h-[28rem] rounded-lg @max-[52rem]:hidden" />
+        <Skeleton className="h-[28rem] rounded-lg @max-[44rem]:hidden" />
       </div>
     );
   if (query.error) return <ErrorNote error={query.error} retry={() => void query.refetch()} />;
   if (current == null) return <p className="rounded-lg border border-dashed border-line px-6 py-12 text-center text-sm text-ink-2">{show === 'moved' ? 'This run files every post where it already is.' : 'This run has no categories yet.'}</p>;
 
   /** One column wide, a row leads to another screen. */
-  const opens = <ChevronRight size={16} aria-hidden className="shrink-0 text-ink-3 @min-[52rem]:hidden" />;
+  const opens = <ChevronRight size={16} aria-hidden className="shrink-0 text-ink-3 @min-[44rem]:hidden" />;
   const special = extras.map((extra) => (
     <li key={extra.open} className="border-b border-line last:border-b-0">
-      <button aria-current={current === extra.open || undefined} onClick={() => go({ cat: extra.open })} className={cn('flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm max-lg:min-h-11', current === extra.open ? '@min-[52rem]:bg-accent' : 'hover:bg-sunken/60')}>
+      <button aria-current={current === extra.open || undefined} onClick={() => go({ cat: extra.open })} className={cn('flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm max-lg:min-h-11', current === extra.open ? '@min-[44rem]:bg-accent' : 'hover:bg-sunken/60')}>
         <span className="min-w-0 flex-1 font-medium">{extra.label}</span>
         <span className="text-xs tabular-nums text-ink-3">{n(extra.count)}</span>
         {opens}
@@ -483,15 +483,15 @@ function ByCategory({ run, active, show, cat, page, go }: { run: Run; active: nu
   const key = `${run.id} ${show} ${current}`;
   return (
     <div className={GRID}>
-      <div className={cn('@min-[52rem]:sticky @min-[52rem]:top-4', cat != null && '@max-[52rem]:hidden')}>
-        <ul aria-label="Categories in this run" data-own-scroll className="overflow-y-auto rounded-lg border border-line bg-surface @min-[52rem]:max-h-[calc(100dvh-2rem)]">
+      <div className={cn('@min-[44rem]:sticky @min-[44rem]:top-4', cat != null && '@max-[44rem]:hidden')}>
+        <ul aria-label="Categories in this run" data-own-scroll className="overflow-y-auto rounded-lg border border-line bg-surface @min-[44rem]:max-h-[calc(100dvh-2rem)]">
           {show === 'doubtful' && special}
           {rows.map((r) => {
             const on = r.id === current;
             const state = r.node.review;
             return (
               <li key={r.id} className="border-b border-line last:border-b-0">
-                <button data-focus-id={r.id} aria-current={on || undefined} onClick={() => go({ cat: r.id })} title={r.node.description ? `${r.node.name}\n${r.node.description}` : r.node.name} style={{ paddingLeft: 12 + r.depth * 16 }} className={cn('flex w-full items-center gap-2 py-1.5 pr-3 text-left text-sm max-lg:min-h-11', on ? '@min-[52rem]:bg-accent' : 'hover:bg-sunken/60')}>
+                <button data-focus-id={r.id} aria-current={on || undefined} onClick={() => go({ cat: r.id })} title={r.node.description ? `${r.node.name}\n${r.node.description}` : r.node.name} style={{ paddingLeft: 12 + r.depth * 16 }} className={cn('flex w-full items-center gap-2 py-1.5 pr-3 text-left text-sm max-lg:min-h-11', on ? '@min-[44rem]:bg-accent' : 'hover:bg-sunken/60')}>
                   <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: r.node.color ?? 'var(--ink-3)' }} />
                   <span className={cn('min-w-0 flex-1 truncate', r.depth === 0 && 'font-medium', state === 'rejected' && 'text-ink-3 line-through')}>{r.node.name}</span>
                   {r.node.is_new && <span className="shrink-0 text-xs font-medium text-primary">New</span>}
@@ -503,7 +503,7 @@ function ByCategory({ run, active, show, cat, page, go }: { run: Run; active: nu
                       <span className="text-ink-3">{r.node.lost ? <span aria-label={`${n(r.node.lost)} leave`}>−{n(r.node.lost)}</span> : null}</span>
                     </span>
                   ) : (
-                    show === 'all' && <span className="w-12 shrink-0 text-right text-xs tabular-nums text-ink-3">{n(r.node.count)}</span>
+                    <span className="w-12 shrink-0 text-right text-xs tabular-nums text-ink-3">{show === 'all' ? n(r.node.count) : r.node.doubtful ? <span aria-label={`${n(r.node.doubtful)} doubtful`}>{n(r.node.doubtful)}</span> : null}</span>
                   )}
                   {opens}
                 </button>
@@ -514,7 +514,7 @@ function ByCategory({ run, active, show, cat, page, go }: { run: Run; active: nu
         </ul>
       </div>
 
-      <section aria-label={category ? showPath(category.path) : extras.find((e) => e.open === current)?.label} className={cn('overflow-hidden rounded-lg border border-line bg-surface', cat == null && '@max-[52rem]:hidden')}>
+      <section aria-label={category ? showPath(category.path) : extras.find((e) => e.open === current)?.label} className={cn('overflow-hidden rounded-lg border border-line bg-surface', cat == null && '@max-[44rem]:hidden')}>
         {category && show !== 'doubtful' ? <ReviewPane key={key} {...pane} category={category} onNext={next} /> : <RulingPane key={key} {...pane} category={category} noArrival={current === 'no-arrival'} />}
       </section>
     </div>
@@ -627,7 +627,7 @@ export function ProposedPage() {
           <Skeleton className="h-20" />
           <div className={GRID}>
             <Skeleton className="h-[28rem] rounded-lg" />
-            <Skeleton className="h-[28rem] rounded-lg @max-[52rem]:hidden" />
+            <Skeleton className="h-[28rem] rounded-lg @max-[44rem]:hidden" />
           </div>
         </div>
       ) : runs.error ? (
