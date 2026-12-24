@@ -61,7 +61,7 @@ pnpm install
 pnpm build
 ```
 
-In `chrome://extensions`, turn on Developer mode, press "Load unpacked" and choose `extension/dist`. Create an API token in Kosha under Settings → Account. Open the extension's popup, enter `http://localhost:8080` and the token, and press "Test connection". Details are in [extension/README.md](extension/README.md).
+In `chrome://extensions`, turn on Developer mode, press "Load unpacked" and choose `extension/dist`. Create an API token in Kosha under Settings. Open the extension's popup, enter `http://localhost:8080` and the token, and press "Test connection". Details are in [extension/README.md](extension/README.md).
 
 **Connect an MCP client**, with the same kind of token:
 
