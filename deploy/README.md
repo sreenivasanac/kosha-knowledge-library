@@ -9,8 +9,8 @@ Each instance lives in its own folder. Compose names the containers and volumes 
 ```sh
 git clone https://github.com/sreenivasanac/kosha-knowledge-library ~/apps/kosha
 cd ~/apps/kosha
-cp .env.example .env && chmod 600 .env
-echo "KOSHA_SECRET_KEY=$(openssl rand -hex 32)" >> .env
+sed "s/^KOSHA_SECRET_KEY=$/KOSHA_SECRET_KEY=$(openssl rand -hex 32)/" .env.example > .env
+chmod 600 .env
 ```
 
 Then edit `.env`:
@@ -79,16 +79,17 @@ To restore, use a folder with `docker-compose.yml`, the saved `.env` and no volu
 ```sh
 docker compose up -d --wait db
 docker compose exec -T db pg_restore -U kosha -d kosha --no-owner --exit-on-error < ~/backups/kosha_2027-01-10.dump
+docker compose exec -T db psql -U kosha -d kosha -c 'ANALYZE'      # searches are slow without it
 docker compose run --rm --no-deps -T app tar -C /data -xzf - < ~/backups/kosha_files_2027-01-10.tgz
 docker compose up -d --wait
 ```
 
-To restore over an existing instance, take a fresh backup, then `docker compose down` and `docker volume rm kosha_pgdata` before these commands.
+To restore over an existing instance, take a fresh backup, then `docker compose down` and `docker volume rm <folder>_pgdata` before these commands (`docker volume ls` shows the exact name).
 
 ## 5. Upgrade
 
 ```sh
-cd ~/apps/kosha
+cd ~/apps/kosha && mkdir -p ~/backups && chmod 700 ~/backups
 docker compose exec -T db pg_dump -U kosha -Fc kosha > ~/backups/kosha_before_upgrade.dump
 git pull
 docker compose pull && docker compose up -d --wait      # or, from source: docker compose up -d --build --wait
@@ -106,11 +107,15 @@ docker compose exec -T db psql -U kosha -d kosha -c 'ALTER EXTENSION vector UPDA
 
 ## 6. From Postgres 17 to 18
 
-Postgres 18 cannot read the files of Postgres 17, so the data moves through a dump. Kosha is offline from the dump until the end.
+Postgres 18 cannot read the files of Postgres 17, so the data moves through a dump. Kosha is offline from the dump until the end. The dumps below go to `~/backups`:
+
+```sh
+mkdir -p ~/backups && chmod 700 ~/backups
+```
 
 ### An earlier Compose setup
 
-Older versions of `docker-compose.yml` named the project `kosha` whatever the folder was called. If your folder has another name, add this to `.env` first. Without it Compose makes new, empty volumes and Kosha shows the setup screen; your data is still in `kosha_pgdata`.
+Older versions of `docker-compose.yml` named the project `kosha` whatever the folder was called. If your folder has another name, add this to `.env` first. Without it Compose makes new, empty volumes and Kosha shows the setup screen; your data is still in `kosha_pgdata`. If that has already happened, run `docker compose down` before you add the line.
 
 ```sh
 echo "COMPOSE_PROJECT_NAME=kosha" >> .env

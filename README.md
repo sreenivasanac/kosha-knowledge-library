@@ -46,12 +46,11 @@ You need Docker with Compose, and Chrome 111 or later for the extension.
 ```sh
 git clone https://github.com/sreenivasanac/kosha-knowledge-library
 cd kosha-knowledge-library
-cp .env.example .env
-echo "KOSHA_SECRET_KEY=$(openssl rand -hex 32)" >> .env
+sed "s/^KOSHA_SECRET_KEY=$/KOSHA_SECRET_KEY=$(openssl rand -hex 32)/" .env.example > .env
 docker compose up -d
 ```
 
-Open `http://localhost:8080` and create the admin account. Two containers run: Postgres 18 with pgvector, and the app with the API, the MCP endpoint and the web app. Compose pulls the app's image, or builds it from the source when no image is published yet, which takes a few minutes. No API key is needed: without one, search is by keyword, and Ask, Jev and media text are off. [.env.example](.env.example) says which key turns on what; an admin can also save keys in Settings.
+The `sed` line copies the example settings with a new secret key filled in. Open `http://localhost:8080` and create the admin account. Two containers run: Postgres 18 with pgvector, and the app with the API, the MCP endpoint and the web app. Compose pulls the app's image, or builds it from the source when no image is published yet, which takes a few minutes. No API key is needed: without one, search is by keyword, and Ask, Jev and media text are off. [.env.example](.env.example) says which key turns on what; an admin can also save keys in Settings.
 
 **Add the extension.** It needs Node with [`pnpm`](https://pnpm.io/) to build:
 
@@ -63,10 +62,10 @@ pnpm build
 
 In `chrome://extensions`, turn on Developer mode, press "Load unpacked" and choose `extension/dist`. Create an API token in Kosha under Settings. Open the extension's popup, enter `http://localhost:8080` and the token, and press "Test connection". Details are in [extension/README.md](extension/README.md).
 
-**Connect an MCP client**, with the same kind of token:
+**Connect an MCP client**, with a token from Settings in place of `<token>`:
 
 ```sh
-claude mcp add --transport http kosha http://localhost:8080/mcp --header "Authorization: Bearer $KOSHA_API_TOKEN"
+claude mcp add --transport http kosha http://localhost:8080/mcp --header "Authorization: Bearer <token>"
 ```
 
 The tools and the pipeline grammar are in [docs/MCP.md](docs/MCP.md).
@@ -78,13 +77,14 @@ docker compose logs -f app                               # the server log
 docker compose exec app kosha summarize                  # any `kosha` command (see backend/README.md)
 docker compose exec app kosha embed                      # semantic search for what you captured (paid, needs VOYAGE_API_KEY)
 git pull && docker compose pull && docker compose up -d  # upgrade; back up first
-docker compose up -d --build                             # build from the source, e.g. before the first release
+docker compose up -d --build                             # build from the source instead of pulling
 docker compose down                                      # stop; the data stays
 docker compose down -v                                   # stop and delete the database and the media
 ```
 
+- `docker compose pull` stops with an error until the first release is published; until then upgrade with `git pull && docker compose up -d --build`. `KOSHA_VERSION` in `.env` pins a release; check out the same tag (`git checkout v0.1.0`) so that `docker-compose.yml` matches it.
 - The data is in three volumes named after the folder: `<folder>_pgdata` (the database), `<folder>_media` and `<folder>_traces`. [deploy/README.md](deploy/README.md) has the backup and restore commands.
-- **Coming from Postgres 17?** Version 18 cannot read its files. The database container refuses to start on them and changes nothing; [this section](deploy/README.md#6-from-postgres-17-to-18) moves the data.
+- **Coming from an earlier Compose setup (Postgres 17)?** Run `echo "COMPOSE_PROJECT_NAME=kosha" >> .env` before you start the new version. The project used to be called `kosha` in every folder; without this line Compose makes new, empty volumes and Kosha shows the setup screen, with your data still in `kosha_pgdata`. With it, Postgres 18 refuses to start on the old files and leaves them as they were. [This section](deploy/README.md#6-from-postgres-17-to-18) then moves the data.
 - The app listens on this machine only. Set `KOSHA_PORT` in `.env` for another port. To reach it from elsewhere, follow [deploy/README.md](deploy/README.md): nginx with HTTPS, and a public demo beside your own instance if you want one.
 
 ## Architecture
