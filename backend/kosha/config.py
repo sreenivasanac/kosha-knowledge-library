@@ -63,9 +63,25 @@ MCP_PATH = "/mcp"  # streamable HTTP endpoint, same bearer tokens as the API
 PAGE_SIZES = (25, 50, 100)
 DEFAULT_PAGE_SIZE = 50
 
-# --- Tags -------------------------------------------------------------------
-DEFAULT_NAMESPACE = "main"
 EMBEDDING_DIM = 1024
+
+# --- Taxonomy (kosha/taxonomy_service.py) -------------------------------------
+INITIAL_RUN_NAME = "main-initial"  # the run every account starts with
+DEFAULT_MAX_CATEGORIES = 2  # a primary and a secondary per item
+DEFAULT_ACCEPT_CUTOFF = 0.80  # a score at or above it files the item
+DEFAULT_SECONDARY_ACCEPT_CUTOFF = 0.85  # the second category has to be surer
+DEFAULT_DOUBTFUL_BELOW = 0.90  # filed, but listed for the owner to check
+TOP_NEAR_MISSES = 3
+WRITE_DIRECT_MAX = 25  # up to this many items a write applies at once; more needs a confirm token
+CONFIRM_TTL_S = 600
+# What the scorer reads of an item (kosha/jev.py). The cut and the part kept for
+# evidence are Constella's `scoring_text`.
+SCORING_TOTAL_CHARS = 2000  # about 500 tokens; longer adds nothing (measured)
+SCORING_MIN_CHARS = 20  # less text than this cannot be judged: the item is skipped and counted
+DEFAULT_DECIDER = "fastino"
+DECIDERS = ("fastino", "gemini", "typesafe", "openai")  # Constella's provider names; also key names in kosha/keys.py
+# Shown to the owner and to agents as text. It is a file on the owner's computer: the server never expands or reads it.
+LOCAL_SMRITI_PROFILE_PATH = "~/.local/share/smriti-memory/profile.md"
 
 # --- Media ------------------------------------------------------------------
 MEDIA_CONCURRENCY = 4
@@ -141,6 +157,8 @@ class Settings(BaseSettings):
     kosha_admin_password: str = ""
     kosha_api_token: str = ""
     kosha_media_dir: Path = REPO_ROOT / "data" / "media"
+    # The step-by-step traces of organization runs (kosha/trace_store.py): a JSONL file and an HTML page per run.
+    kosha_trace_dir: Path = REPO_ROOT / "data" / "traces"
     # Send the session cookie over HTTPS only. Set KOSHA_COOKIE_SECURE=false for plain-http local use.
     kosha_cookie_secure: bool = True
     # Local development: the API docs and schema are served without signing in.
@@ -152,6 +170,9 @@ class Settings(BaseSettings):
     voyage_api_key: str = ""
     # Fastino GLiDE, the decision model behind the `jev` and `score_labels` pipeline stages.
     fastino_api_key: str = ""
+    # Other decision models `score_labels provider=…` can use: Gemini and TypeSafe Jev.
+    gemini_api_key: str = ""
+    typesafe_api_key: str = ""
     # OpenAI (Ask, LLM summaries, media text). Other LiteLLM providers read their own environment variables.
     openai_api_key: str = ""
     # A separate speech-to-text provider (optional): key, provider and model name.

@@ -15,6 +15,7 @@ from kosha.sync import scheduler
 from kosha.sync.x_api import RESUME_KEY, sync_bookmarks
 from tests.conftest import API_TOKEN
 from tests.test_accounts import browser
+from tests.helpers import category, decide, filed
 from tests.test_api import seed
 from tests.test_sync_media import api_page, enable, mock_api
 
@@ -24,15 +25,16 @@ LOGIN = {"email": "admin@example.test", "password": "test-password"}
 def test_undo_restores_only_what_the_bulk_action_changed(client):
     seed(client, 2)
     first, second = (i["id"] for i in client.get("/api/items").json()["items"])
-    tag = client.post("/api/tags", json={"name": "AI"}).json()["id"]
-    client.put(f"/api/items/{first}/tags/{tag}")  # already tagged before the bulk action
-    batch = client.post("/api/items/bulk", json={"ids": [first, second], "starred": True, "add_tag_ids": [tag]}).json()["undo_batch_id"]
+    category(client, "AI")
+    decide(client, first, "AI")
+    batch = client.post("/api/items/bulk", json={"ids": [first, second], "starred": True}).json()["undo_batch_id"]
     client.patch(f"/api/items/{first}", json={"note": "written later", "read": True})
-    client.delete(f"/api/items/{first}/tags/{tag}")  # a later removal of a tag the bulk action did not attach
+    pinned = client.get(f"/api/items/{first}").json()["human_decisions"][0]["id"]
+    client.delete(f"/api/items/{first}/decisions/{pinned}")  # a later change the bulk action had no part in
     assert client.post(f"/api/undo/{batch}").status_code == 204
     rows = {i["id"]: i for i in client.get("/api/items").json()["items"]}
     assert rows[first]["starred"] is False and rows[first]["note"] == "written later" and rows[first]["read"] is True
-    assert rows[first]["tags"] == [] and rows[second]["tags"] == [] and rows[second]["starred"] is False
+    assert filed(client, first) == {} and rows[second]["starred"] is False
 
 
 def test_scheduler_goes_on_after_one_users_sync_fails(session, user, monkeypatch):

@@ -32,10 +32,10 @@ FROM python:3.12-slim
 # ffmpeg: video transcripts (kosha/media_text.py).
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 1000 --create-home kosha \
-    && mkdir -p /data/media && chown -R kosha:kosha /data
+    && mkdir -p /data/media /data/traces && chown -R kosha:kosha /data
 COPY --from=backend /app/backend /app/backend
 COPY --from=web /web/dist /app/web/dist
-ENV PATH="/app/backend/.venv/bin:$PATH" KOSHA_MEDIA_DIR=/data/media PYTHONUNBUFFERED=1
+ENV PATH="/app/backend/.venv/bin:$PATH" KOSHA_MEDIA_DIR=/data/media KOSHA_TRACE_DIR=/data/traces PYTHONUNBUFFERED=1
 WORKDIR /app/backend
 USER kosha
 EXPOSE 8000

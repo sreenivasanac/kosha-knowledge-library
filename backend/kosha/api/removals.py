@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from kosha.api.items import delete_item
-from kosha.api.tags import get_item
+from kosha.api.items import get_item
 from kosha.auth import current_user
 from kosha.db import get_session
 from kosha.models import Item, User

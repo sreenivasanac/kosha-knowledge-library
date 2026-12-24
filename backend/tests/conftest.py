@@ -11,6 +11,7 @@ assert _test_url.rsplit("/", 1)[-1].split("?")[0].startswith("kosha_test"), "TES
 os.environ.update({
     "DATABASE_URL": _test_url,
     "KOSHA_MEDIA_DIR": tempfile.mkdtemp(prefix="kosha-test-media-"),
+    "KOSHA_TRACE_DIR": tempfile.mkdtemp(prefix="kosha-test-traces-"),
     "KOSHA_ADMIN_EMAIL": "admin@example.test",
     "KOSHA_ADMIN_PASSWORD": "test-password",
     "KOSHA_API_TOKEN": "test-api-token",

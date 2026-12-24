@@ -1,0 +1,426 @@
+"""Categories, facets, the owner's rulings and organization runs, over REST and
+at the database's own constraints."""
+import uuid
+
+import pytest
+from hypothesis import HealthCheck, given
+from hypothesis import settings as hyp
+from hypothesis import strategies as st
+from sqlalchemy import func, insert, select, text
+from sqlalchemy.exc import IntegrityError
+
+from kosha import runs
+from kosha import taxonomy_service as taxonomy
+from kosha.auth import new_user
+from kosha.models import Category, HumanDecision, IntentQuestion, Item, ItemCategory, ItemFacet, OrganizationRun
+from tests.helpers import category, decide, facet, filed, item_ids, tree
+from tests.test_api import seed
+
+
+@pytest.fixture
+def items(client):
+    seed(client, 4)
+    return item_ids(client)
+
+
+def loaded(session, user, run_id=None):
+    session.expire_all()
+    return taxonomy.load(session, taxonomy.get_run(session, user.id, run_id))
+
+
+def agent_files(session, user, path, ids, role=None, run_id=None, confidence=None):
+    """What an agent's `label` does."""
+    into = loaded(session, user, run_id)
+    counts = taxonomy.label(session, into, [(i, str(into.find(path).stable_id), role, confidence) for i in ids])
+    session.commit()
+    return counts
+
+
+def switch(client, url):
+    """Preview, then confirm with its token; both answers."""
+    preview = client.post(url, json={})
+    assert preview.status_code == 200, preview.text
+    done = client.post(url, json={"confirm": preview.json()["confirm_token"]})
+    assert done.status_code == 200, done.text
+    return preview.json(), done.json()
+
+
+# --- The tree --------------------------------------------------------------------
+def test_tree_move_rename_keep_ids_and_counts(client, session, user, items):
+    a, b, c, _ = items
+    ai, cooking = category(client, "AI"), category(client, "Cooking")
+    rag = category(client, "RAG", ai["id"])
+    category(client, "Rerankers", rag["id"])  # no depth limit
+    assert client.post("/api/taxonomy/categories", json={"name": "rag", "description": "x", "parent_id": ai["id"]}).status_code == 409
+    assert client.post("/api/taxonomy/categories", json={"name": "Bare", "description": "  "}).status_code == 400
+
+    decide(client, a, "AI"), decide(client, b, "AI/RAG"), decide(client, c, "AI/RAG/Rerankers")
+    t = tree(client)
+    assert (t["AI"]["count"], t["AI"]["own_count"], t["AI/RAG"]["count"], t["AI/RAG/Rerankers"]["count"]) == (3, 1, 2, 1)
+    assert client.get("/api/items", params={"category_id": rag["id"]}).json()["total"] == 2  # the whole branch
+    assert client.get("/api/items", params={"q": "state:uncategorized"}).json()["total"] == 1
+
+    # A rename or a move keeps the stable id, and items follow because they point at the row.
+    renamed = client.patch(f"/api/taxonomy/categories/{rag['id']}", json={"name": "Retrieval", "description": "RAG and search."}).json()
+    assert renamed["stable_id"] == rag["stable_id"]
+    moved = client.post(f"/api/taxonomy/categories/{rag['id']}/move", json={"parent_id": cooking["id"]}).json()
+    assert moved["stable_id"] == rag["stable_id"]
+    t = tree(client)
+    assert (t["AI"]["count"], t["Cooking"]["count"]) == (1, 2)
+    assert filed(client, c) == {"Cooking/Retrieval/Rerankers": ("primary", "human")}
+    paths = {x.name: (str(x.path), x.depth) for x in session.scalars(select(Category))}
+    assert paths["Rerankers"] == (f"{cooking['id']}.{rag['id']}.{t['Cooking/Retrieval/Rerankers']['id']}", 3)
+    under_itself = client.post(f"/api/taxonomy/categories/{cooking['id']}/move", json={"parent_id": t["Cooking/Retrieval/Rerankers"]["id"]})
+    assert under_itself.status_code == 400
+    assert client.post(f"/api/taxonomy/categories/{rag['id']}/move", json={"parent_id": None}).status_code == 200
+    assert "Retrieval/Rerankers" in tree(client)
+
+    # Merge: items, children and pins go to the target.
+    assert client.post(f"/api/taxonomy/categories/{rag['id']}/merge", json={"into_id": ai["id"]}).json()["stable_id"] == ai["stable_id"]
+    t = tree(client)
+    assert set(t) == {"AI", "AI/Rerankers", "Cooking"} and (t["AI"]["count"], t["AI"]["own_count"]) == (3, 2)
+    assert filed(client, b) == {"AI": ("primary", "human")}
+
+
+def test_delete_needs_somewhere_for_pinned_posts(client, session, user, items):
+    ai, cooking = category(client, "AI"), category(client, "Cooking")
+    category(client, "RAG", ai["id"])
+    agent_files(session, user, "Cooking", items[2:], "primary")
+    decide(client, items[0], "AI/RAG")
+    refused = client.delete(f"/api/taxonomy/categories/{ai['id']}")
+    assert refused.status_code == 409 and "pinned 1 post" in refused.json()["detail"]
+    assert client.delete(f"/api/taxonomy/categories/{ai['id']}", params={"redirect_stable_id": cooking["stable_id"]}).json() == {
+        "categories": 2, "items": 1}
+    assert set(tree(client)) == {"Cooking"} and filed(client, items[0]) == {"Cooking": ("primary", "human")}
+    # What an agent filed needs no redirect: it becomes uncategorized.
+    decided = client.get(f"/api/items/{items[0]}").json()["human_decisions"][0]
+    client.delete(f"/api/items/{items[0]}/decisions/{decided['id']}")
+    assert client.delete(f"/api/taxonomy/categories/{cooking['id']}").status_code == 200
+    assert client.get("/api/taxonomy").json()["uncategorized_count"] == 4
+
+
+# --- Rulings ---------------------------------------------------------------------
+def test_two_categories_at_most_and_one_value_in_a_single_facet(client, session, user, items):
+    one = items[0]
+    for name in ("X", "Y", "Z"):
+        category(client, name)
+    facet(client, "Format", ["Thread", "Video"], selection="single")
+    facet(client, "Use", ["Try", "Keep"])
+    decide(client, one, "X"), decide(client, one, "Y")
+    assert filed(client, one) == {"X": ("primary", "human"), "Y": ("secondary", "human")}
+    refused = client.post(f"/api/items/{one}/decisions", json={"path": ["Z"]})
+    assert refused.status_code == 409 and "at most 2" in refused.json()["detail"]
+    # A new main category takes the place of the old one, which steps down.
+    decide(client, one, "Y", role="primary")
+    assert filed(client, one) == {"Y": ("primary", "human"), "X": ("secondary", "human")}
+
+    for path in ("format/thread", "format/video", "use/try", "use/keep"):
+        decide(client, one, path, kind="facet_value")
+    assert {f"{f['facet']}/{f['value']}" for f in client.get(f"/api/items/{one}").json()["facets"]} == {"format/video", "use/try", "use/keep"}
+
+    # The limits hold for an agent too.
+    now = loaded(session, user)
+    for value in ("format/thread", "format/video"):
+        taxonomy.label(session, now, [(items[1], str(now.facet_value(value).stable_id), None, None)])
+    session.commit()
+    assert [f["value"] for f in client.get(f"/api/items/{items[1]}").json()["facets"]] == ["video"]  # the later one
+    assert agent_files(session, user, "Z", items)["over_limit"] == 1
+    assert filed(client, one).keys() == {"X", "Y"} and filed(client, items[1]) == {"Z": ("primary", "agent")}
+    assert client.get("/api/items", params={"q": "facet:format/video"}).json()["total"] == 2
+
+
+def test_the_owners_word_beats_an_agent_and_can_be_taken_back(client, session, user, items):
+    one = items[0]
+    ai = category(client, "AI")
+    category(client, "RAG", ai["id"]), category(client, "Cooking")
+    agent_files(session, user, "AI/RAG", [one], "primary", confidence=0.8)
+
+    # Reject: the label goes, and an agent cannot put it back.
+    rejected = decide(client, one, "AI/RAG", "rejected")
+    assert filed(client, one) == {}
+    assert agent_files(session, user, "AI/RAG", [one])["rejected_by_you"] == 1 and filed(client, one) == {}
+    # Un-reject: it is allowed again, but does not come back by itself.
+    assert client.delete(f"/api/items/{one}/decisions/{rejected['id']}").status_code == 200
+    assert client.get(f"/api/items/{one}").json()["human_decisions"] == []
+    assert agent_files(session, user, "AI/RAG", [one], "primary", confidence=0.8)["new"] == 1
+
+    # A rejected branch covers what is inside it, and not the pins that say otherwise.
+    decide(client, one, "AI", "rejected_subtree")
+    assert filed(client, one) == {} and agent_files(session, user, "AI/RAG", [one])["rejected_by_you"] == 1
+    decide(client, one, "AI/RAG")
+    assert filed(client, one) == {"AI/RAG": ("primary", "human")}
+
+    # Unpinning gives the row back to whoever had filed it.
+    two = items[1]
+    agent_files(session, user, "Cooking", [two], "primary", confidence=0.7)
+    pin = decide(client, two, "Cooking")
+    assert filed(client, two) == {"Cooking": ("primary", "human")}
+    client.delete(f"/api/items/{two}/decisions/{pin['id']}")
+    row = client.get(f"/api/items/{two}").json()["categories"][0]
+    assert (row["source"], row["confidence"]) == ("agent", 0.7)
+
+    # Leaving it out on purpose holds against an agent; undo puts everything back.
+    before = filed(client, two)
+    skipped = decide(client, two, kind="state", pinned_state="skipped")
+    assert client.get(f"/api/items/{two}").json()["eval_state"]["disposition"] == "skipped" and filed(client, two) == {}
+    assert client.post(f"/api/undo/{skipped['undo_batch_id']}").status_code == 204
+    assert filed(client, two) == before
+
+
+def test_filing_many_items_at_once(client, session, user, items):
+    cats = {n: category(client, n)["id"] for n in ("X", "Y")}
+    use = {v["name"]: v["id"] for v in facet(client, "Use", ["Try", "Keep"])["values"]}
+    agent_files(session, user, "Y", items[:2], "primary")
+    # Adding keeps what is there; replacing makes the picked ones the whole answer.
+    client.post("/api/items/filing", json={"ids": [items[0]], "categories": [{"id": cats["X"], "role": "primary"}], "facets": [use["Try"]]})
+    assert filed(client, items[0]) == {"X": ("primary", "human"), "Y": ("secondary", "agent")}
+    done = client.post("/api/items/filing", json={"ids": items[:2], "categories": [{"id": cats["X"], "role": "primary"}], "facets": [], "replace": True}).json()
+    assert done["updated"] == 2
+    assert [filed(client, i) for i in items[:2]] == [{"X": ("primary", "human")}] * 2
+    assert client.get(f"/api/items/{items[0]}").json()["facets"] == []
+    assert client.post(f"/api/undo/{done['undo_batch_id']}").status_code == 204
+    assert filed(client, items[1]) == {"Y": ("primary", "agent")}
+    assert client.post("/api/items/filing", json={"ids": items, "categories": [{"id": 10**6}]}).status_code == 404
+    # By stable id as well: a ruling is only ever about something this run has.
+    decide(client, items[0], target_stable_id="00000000-0000-0000-0000-000000000000", status=404)
+
+
+# --- Runs --------------------------------------------------------------------------
+def test_promote_and_roll_back_keep_every_ruling(client, session, user, items):
+    """The owner rules before, between and after: each ruling holds in whichever run is shown."""
+    one, two, three, _ = items
+    category(client, "AI"), category(client, "Cooking")
+    agent_files(session, user, "Cooking", [two, three], "primary")
+    pin = decide(client, one, "AI")
+    main = client.get("/api/taxonomy").json()["run_id"]
+
+    trial = runs.start(session, user.id, "try", "embedding").id
+    assert tree(client, trial)["AI"]["stable_id"] == tree(client)["AI"]["stable_id"]  # the same category, another row
+    assert tree(client, trial)["AI"]["id"] != tree(client)["AI"]["id"]
+    agent_files(session, user, "AI", [two, three], "primary", run_id=trial)
+    assert filed(client, two) == {"Cooking": ("primary", "agent")}  # a trial touches nothing on screen
+
+    preview, done = switch(client, f"/api/runs/{trial}/promote")
+    assert not preview["applied"] and done["applied"] and done["missing_targets"] == []
+    assert {k: done[k] for k in ("moved", "newly_placed", "no_longer_placed")} == {"moved": 2, "newly_placed": 0, "no_longer_placed": 0}
+    now = client.get("/api/taxonomy").json()
+    assert (now["active_run_id"], now["previous_run_id"]) == (trial, main)
+    assert filed(client, one) == {"AI": ("primary", "human")} and filed(client, two) == {"AI": ("primary", "agent")}
+
+    # In the new run: the pin goes, and Cooking is ruled out for an item the old run has there.
+    client.delete(f"/api/items/{one}/decisions/{pin['id']}")
+    decide(client, two, "Cooking", "rejected")
+    _, back = switch(client, "/api/runs/rollback")
+    assert back["run"] == main and client.get("/api/taxonomy").json()["active_run_id"] == main
+    assert filed(client, one) == {}                                       # the cleared pin does not come back
+    assert filed(client, two) == {}                                       # the rejection holds
+    assert filed(client, three) == {"Cooking": ("primary", "agent")}      # the rest is as it was
+    _, again = switch(client, "/api/runs/rollback")  # rolling back again returns
+    assert again["run"] == trial and filed(client, two) == {"AI": ("primary", "agent")}
+
+
+@pytest.mark.parametrize("change", ["ruling", "filing", "tree", "pointer"])
+def test_a_promotion_applies_only_what_was_shown(client, session, user, items, change):
+    category(client, "AI"), category(client, "Cooking")
+    trial, other = (runs.start(session, user.id, n, "embedding").id for n in ("a", "b"))
+    token = client.post(f"/api/runs/{trial}/promote", json={}).json()["confirm_token"]
+    if change == "ruling":
+        decide(client, items[0], "AI", "rejected")  # nothing is filed there, so only the ruling itself is new
+    elif change == "filing":
+        agent_files(session, user, "AI", items[:1], run_id=trial)
+    elif change == "tree":
+        category(client, "New", run=trial)
+    else:
+        switch(client, f"/api/runs/{other}/promote")
+    stale = client.post(f"/api/runs/{trial}/promote", json={"confirm": token})
+    assert stale.status_code == 409 and "changed since the preview" in stale.json()["detail"]
+    assert client.get("/api/taxonomy").json()["active_run_id"] != trial
+    # A token is for one run only.
+    fresh = client.post(f"/api/runs/{trial}/promote", json={}).json()["confirm_token"]
+    if change != "pointer":
+        assert client.post(f"/api/runs/{other}/promote", json={"confirm": fresh}).status_code == 409
+
+
+def test_pins_follow_renames_moves_and_merges_in_a_trial(client, session, user, items):
+    ai, cooking, food = (category(client, n) for n in ("AI", "Cooking", "Food"))
+    decide(client, items[0], "Cooking"), decide(client, items[1], "AI")
+    trial = runs.start(session, user.id, "reshape", "manual").id
+    t = tree(client, trial)
+    at = {"run_id": trial}
+    client.patch(f"/api/taxonomy/categories/{t['AI']['id']}", params=at, json={"name": "Machine learning", "parent_id": t["Food"]["id"]})
+    client.post(f"/api/taxonomy/categories/{t['Cooking']['id']}/merge", params=at, json={"into_id": t["Food"]["id"]})
+    assert set(tree(client)) == {"AI", "Cooking", "Food"}  # the library is untouched
+    _, done = switch(client, f"/api/runs/{trial}/promote")
+    assert done["missing_targets"] == []
+    assert filed(client, items[0]) == {"Food": ("primary", "human")}
+    assert filed(client, items[1]) == {"Food/Machine learning": ("primary", "human")}
+    assert tree(client)["Food/Machine learning"]["stable_id"] == ai["stable_id"]
+    switch(client, "/api/runs/rollback")  # the merge was the trial's: the pin is on Cooking here
+    assert filed(client, items[0]) == {"Cooking": ("primary", "human")}
+
+
+def test_a_run_without_the_pinned_category_says_so(client, session, user, items):
+    category(client, "AI")
+    decide(client, items[0], "AI")
+    trial = runs.start(session, user.id, "fresh", "manual", empty=True).id
+    category(client, "Other", run=trial)
+    preview, _ = switch(client, f"/api/runs/{trial}/promote")
+    assert preview["missing_targets"] == ["AI"] and filed(client, items[0]) == {}
+    switch(client, "/api/runs/rollback")
+    assert filed(client, items[0]) == {"AI": ("primary", "human")}  # and the ruling itself was not lost
+
+
+def test_undo_is_refused_once_another_run_is_active(client, session, user, items):
+    category(client, "AI")
+    pinned = decide(client, items[0], "AI")
+    trial = runs.start(session, user.id, "next", "manual").id
+    switch(client, f"/api/runs/{trial}/promote")
+    refused = client.post(f"/api/undo/{pinned['undo_batch_id']}")
+    assert refused.status_code == 409 and "no longer active" in refused.json()["detail"]
+    assert filed(client, items[0]) == {"AI": ("primary", "human")}
+
+
+def test_runs_belong_to_one_account(client, session, user, items):
+    stranger = new_user(session, "other@example.test", "a-long-password", "Other")
+    session.commit()
+    theirs = taxonomy.active_run_id(session, stranger.id)
+    assert client.get("/api/taxonomy", params={"run_id": theirs}).status_code == 404
+    assert client.get(f"/api/runs/{theirs}").status_code == 404
+    assert client.post(f"/api/runs/{theirs}/promote", json={}).status_code == 404
+    assert client.get("/api/items", params={"run_id": theirs}).status_code == 404
+
+
+# --- Reviewing a trial ---------------------------------------------------------------
+@pytest.fixture
+def trial(client, session, user, items):
+    """The library files 0, 1, 2 under Cooking and nothing for 3; the trial files all four under AI."""
+    category(client, "AI"), category(client, "Cooking")
+    agent_files(session, user, "Cooking", items[:3], "primary")
+    run_id = runs.start(session, user.id, "try", "embedding").id
+    agent_files(session, user, "AI", items, "primary", run_id=run_id)
+    return run_id
+
+
+def in_run(client, run_id, item_id):
+    page = client.get("/api/items", params={"run_id": run_id, "page_size": 100}).json()["items"]
+    return ["/".join(c["path"]) for i in page if i["id"] == item_id for c in i["categories"]]
+
+
+def test_approve_a_category_except_a_few(client, items, trial):
+    ai = tree(client, trial)["AI"]
+    assert (ai["gained"], ai["lost"], ai["review"]) == (4, 0, None)
+    done = client.post(f"/api/runs/{trial}/review", json={"category_id": ai["id"], "verdict": "approved", "exceptions": [
+        {"item_id": items[0], "to": "previous"}, {"item_id": items[1], "to": "uncategorized"}]}).json()
+    assert (done["moved_back"], done["uncategorized"]) == (1, 1)
+    assert [in_run(client, trial, i) for i in items] == [["Cooking"], [], ["AI"], ["AI"]]
+    assert tree(client, trial)["AI"]["review"] == "approved"
+    # An exception is the owner's ruling: a new scoring round cannot put it back.
+    assert {(d["decision"], *d["path"]) for d in client.get(f"/api/items/{items[0]}").json()["human_decisions"]} == {
+        ("rejected", "AI"), ("pinned", "Cooking")}
+    assert client.post(f"/api/undo/{done['undo_batch_id']}").status_code == 204
+    assert [in_run(client, trial, i) for i in items] == [["AI"]] * 4 and tree(client, trial)["AI"]["review"] is None
+    # An exception that is not in the category any more means the page was out of date.
+    gone = client.post(f"/api/runs/{trial}/review", json={"category_id": tree(client, trial)["Cooking"]["id"], "verdict": "approved",
+                                                           "exceptions": [{"item_id": items[0]}]})
+    assert gone.status_code == 409
+
+
+@pytest.mark.parametrize(("to", "where"), [("previous", [["Cooking"], ["Cooking"], ["Cooking"], []]), ("uncategorized", [[], [], [], []])])
+def test_reject_a_category(client, items, trial, to, where):
+    ai = tree(client, trial)["AI"]["id"]
+    client.post(f"/api/runs/{trial}/review", json={"category_id": ai, "verdict": "rejected", "to": to})
+    assert [in_run(client, trial, i) for i in items] == where
+    assert client.get(f"/api/items/{items[0]}").json()["human_decisions"] == []  # it says nothing about later runs
+
+
+def test_a_rejected_new_category_stays_out_of_the_library(client, session, user, items, trial):
+    new = category(client, "Invented", run=trial)
+    agent_files(session, user, "Invented", items[:2], "primary", run_id=trial)
+    client.post(f"/api/runs/{trial}/review", json={"category_id": new["id"], "verdict": "rejected"})
+    switch(client, f"/api/runs/{trial}/promote")
+    assert set(tree(client)) == {"AI", "Cooking"}
+
+
+# --- What the database itself refuses ---------------------------------------------------
+def test_constraints(client, session, user, items):
+    x, y = category(client, "X"), category(client, "Y")
+    run = taxonomy.active_run_id(session, user.id)
+    other = new_user(session, "other@example.test", "a-long-password", "Other")
+    theirs = taxonomy.active_run_id(session, other.id)  # a new account starts with an active run
+    session.commit()
+    row = {"item_id": items[0], "user_id": user.id, "run_id": run, "category_id": x["id"], "role": "primary", "source": "agent"}
+    session.execute(insert(ItemCategory).values(row))
+    session.commit()
+    for broken in ({**row, "category_id": y["id"]},                                          # a second main category
+                   {**row, "role": "other", "category_id": y["id"], "run_id": theirs},       # a run of someone else
+                   {**row, "role": "other", "category_id": y["id"], "user_id": other.id}):   # an item of someone else
+        with pytest.raises(IntegrityError):
+            session.execute(insert(ItemCategory).values(broken))
+        session.rollback()
+    with pytest.raises(IntegrityError):
+        session.execute(insert(Category).values(user_id=user.id, run_id=run, stable_id=uuid.uuid4(), path="1", depth=1, slug="z", name="Z", description=" "))
+    session.rollback()
+
+    trial = runs.start(session, user.id, "gone", "manual")
+    question = IntentQuestion(user_id=user.id, run_id=trial.id, question="Why?")
+    session.add(question)
+    session.commit()
+    session.execute(text("DELETE FROM organization_runs WHERE id = :i"), {"i": trial.id})
+    session.commit()
+    session.expire_all()
+    assert (question.run_id, question.user_id) == (None, user.id)  # the question outlives its run
+    assert session.scalar(select(OrganizationRun.name).where(OrganizationRun.id == run)) == "main-initial"
+
+
+# --- A rule for all inputs ----------------------------------------------------------------
+moves = st.lists(st.tuples(st.sampled_from(["pin", "reject", "agent", "clear"]), st.integers(0, 2), st.sampled_from("XYZ"),
+                           st.sampled_from([None, "primary", "secondary"])), max_size=12)
+
+
+@hyp(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(moves)
+def test_limits_and_rulings_hold_whatever_the_order(client, session, user, items, steps):
+    run = taxonomy.get_run(session, user.id)
+    now = taxonomy.load(session, run)
+    for name in "XYZ":
+        if now.find(name) is None:
+            taxonomy.create_category(session, run, name, f"About {name}.")
+    session.execute(text("DELETE FROM human_decisions")), session.execute(text("DELETE FROM item_categories"))
+    now = taxonomy.load(session, run)
+    for what, which, name, role in steps:
+        item_id, sid = items[which], str(now.find(name).stable_id)
+        try:
+            if what == "agent":
+                taxonomy.label(session, now, [(item_id, sid, role, None)])
+            elif what == "clear":
+                taxonomy.clear(session, user.id, session.scalars(select(HumanDecision.id).where(HumanDecision.item_id == item_id)).all())
+                taxonomy.apply_rulings(session, user.id, [item_id])
+            else:
+                taxonomy.decide(session, user.id, [item_id], now, kind="category", stable_id=sid, role=role if what == "pin" else None,
+                                decision="pinned" if what == "pin" else "rejected")
+                taxonomy.apply_rulings(session, user.id, [item_id])
+        except taxonomy.TaxonomyError as exc:
+            assert exc.status == 409 and what == "pin"  # only a third pin is refused
+        for i in items[:3]:
+            rows = session.execute(select(ItemCategory.role, ItemCategory.source, Category.stable_id).join(
+                Category, Category.id == ItemCategory.category_id).where(ItemCategory.item_id == i)).all()
+            rulings = {str(d.target_stable_id): d.decision for d in session.scalars(select(HumanDecision).where(HumanDecision.item_id == i))}
+            held = {str(r.stable_id): r.source for r in rows}
+            assert len(rows) <= 2 and sum(r.role == "primary" for r in rows) == (1 if rows else 0)
+            assert {s for s, d in rulings.items() if d == "pinned"} == {s for s, source in held.items() if source == "human"}
+            assert not held.keys() & {s for s, d in rulings.items() if d == "rejected"}
+
+
+def test_facet_values_can_swap_names_and_lose_one(client, session, user, items):
+    use = facet(client, "Use", ["Try", "Keep", "Read"])
+    ids = {v["name"]: v["id"] for v in use["values"]}
+    decide(client, items[0], "use/try", kind="facet_value")
+    url = f"/api/taxonomy/facets/{use['id']}"
+    swapped = client.patch(url, json={"values": [{"id": ids["Try"], "name": "Keep", "description": "a"}, {"id": ids["Keep"], "name": "Try", "description": "b"}]})
+    assert swapped.status_code == 200, swapped.text
+    assert [(v["id"], v["slug"]) for v in swapped.json()["values"]] == [(ids["Try"], "keep"), (ids["Keep"], "try")]
+    assert client.get(f"/api/items/{items[0]}").json()["facets"][0]["name"] == "Keep"
+    refused = client.patch(url, json={"values": [{"id": ids["Keep"], "name": "Try", "description": "b"}]})
+    assert refused.status_code == 409 and "yourself" in refused.json()["detail"]
+    assert client.delete(url).status_code == 409
+    assert session.scalar(select(func.count()).select_from(ItemFacet)) == 1 and session.scalar(select(func.count()).select_from(Item)) == 4

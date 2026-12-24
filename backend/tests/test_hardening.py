@@ -10,9 +10,10 @@ from kosha import auth
 from kosha.app import app, create_app
 from kosha.config import CSRF_HEADER, CSRF_HEADER_VALUE, LOGIN_MAX_FAILURES, MAX_BODY_BYTES, get_settings
 from kosha.media import _download, allowed_url
-from kosha.models import DeletedItem, Item, ItemMedia, ItemTag, Setting, Tag, User
+from kosha.models import DeletedItem, Item, ItemMedia, Setting, User
 from kosha.parsers.x_graphql import parse_timeline
 from kosha.sync.scheduler import run_due
+from tests.helpers import category, filed
 from tests.xfix import NOV_10, entry, envelope, sort_index, timeline, tweet
 
 LOGIN = {"email": "admin@example.test", "password": "test-password"}
@@ -128,18 +129,16 @@ def test_folder_page_without_folder_id_keeps_main_order():
     assert parse_timeline(page, {}, in_folder=False).items[0].saved_order is not None
 
 
-def test_undo_survives_deleted_tags_and_taken_roles(client, session, user):
+def test_undo_survives_deleted_categories(client, session, user):
     client.post("/api/captures", json=envelope("bookmarks_page", timeline([entry("1", tweet("1", "Post"), sort_index(NOV_10))])))
     item_id = client.get("/api/items").json()["items"][0]["id"]
-    first, second, gone = (client.post("/api/tags", json={"name": n}).json()["id"] for n in ("first", "second", "gone"))
-    client.put(f"/api/items/{item_id}/tags/{first}", json={"role": "primary"})
-    client.put(f"/api/items/{item_id}/tags/{gone}", json={"role": "other"})
-    batch = client.post("/api/items/bulk", json={"ids": [item_id], "remove_tag_ids": [first, gone]}).json()["undo_batch_id"]
-    client.put(f"/api/items/{item_id}/tags/{second}", json={"role": "primary"})  # the role is taken meanwhile
-    client.delete(f"/api/tags/{gone}")
+    first, second, gone = (category(client, n)["id"] for n in ("first", "second", "gone"))
+    client.post("/api/items/filing", json={"ids": [item_id], "categories": [{"id": first, "role": "primary"}, {"id": gone, "role": "secondary"}]})
+    batch = client.post("/api/items/filing", json={"ids": [item_id], "categories": [{"id": second, "role": "primary"}], "replace": True}).json()["undo_batch_id"]
+    assert filed(client, item_id) == {"second": ("primary", "human")}
+    assert client.delete(f"/api/taxonomy/categories/{gone}").status_code == 200  # nothing is pinned there now
     assert client.post(f"/api/undo/{batch}").status_code == 204
-    roles = {session.get(Tag, t.tag_id).name: t.role for t in session.scalars(select(ItemTag).where(ItemTag.item_id == item_id))}
-    assert roles == {"first": "primary", "second": "other"}
+    assert filed(client, item_id) == {"first": ("primary", "human")}
 
 
 def test_media_downloads_stay_on_allowed_hosts(tmp_path):

@@ -3,7 +3,7 @@ engine the MCP `query` tool runs), and the search bar's Jev check."""
 import secrets
 from datetime import UTC, datetime
 
-from constella import Question
+from constella.providers import Question
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -27,7 +27,7 @@ router = APIRouter(tags=["pipeline"])
 class QueryIn(BaseModel):
     q: str = Field(max_length=PIPELINE_MAX_CHARS, description='A pipeline, e.g. `where from:simonw | grep ~sqlite | head 20 | show id summary:80`; "help" for the grammar')
     confirm: str | None = Field(None, description="The confirm token a preview returned")
-    run: int | None = Field(None, description="A label run id: tags are read and written in that run's namespace")
+    run: int | None = Field(None, description="An organization run id: filing is read and written in that run")
 
 
 class JevCheckIn(BaseModel):
@@ -77,13 +77,13 @@ def jev_check(body: JevCheckIn, user: User = Depends(current_user), session: Ses
     except EmbeddingError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"Semantic search is unavailable: {exc}") from None
     texts = jev.item_texts(session, user.id, ids)
-    question = Question(body.question.strip())
+    question = Question("noul", body.question.strip())
     pairs = [(question, i, texts[i]) for i in ids if i in texts]
     try:
-        estimate = jev.estimate(session, user.id, pairs)
+        estimate = jev.estimate(user.id, pairs)
         if body.dry_run:
             return {"estimate_usd": round(estimate.usd, 6), "n": len(pairs), "cached": estimate.n - estimate.to_ask}
-        answers, spend = jev.ask(session, user.id, pairs, "jev_check", estimate_usd=estimate.usd)
+        answers, spend = jev.ask(session, user.id, pairs, "jev_check", expected=estimate)
     except jev.BudgetError as exc:
         raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED, str(exc)) from None
     except jev.cj.JevError as exc:

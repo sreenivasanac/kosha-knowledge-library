@@ -9,8 +9,23 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.routing import Route
 
-from kosha import auth, media
-from kosha.api import account, admin, ai, captures, items, lists, misc, pipeline, portability, removals, search, storage_admin, tags
+from kosha import auth, media, trace_store
+from kosha.api import (
+    account,
+    admin,
+    ai,
+    captures,
+    intent,
+    items,
+    lists,
+    misc,
+    pipeline,
+    portability,
+    removals,
+    search,
+    storage_admin,
+    taxonomy,
+)
 from kosha.config import (
     API_PREFIX,
     APP_NAME,
@@ -25,6 +40,7 @@ from kosha.config import (
 )
 from kosha.demo import DemoGuard
 from kosha.mcp_server import McpEndpoint
+from kosha.taxonomy_service import TaxonomyError
 
 TOO_LARGE = "Request body too large"
 
@@ -82,6 +98,7 @@ def create_app() -> FastAPI:
     async def lifespan(_: FastAPI):
         async with mcp_endpoint.session_manager.run():  # the MCP SDK's task group lives as long as the server
             yield
+        trace_store.close_all()
 
     app = FastAPI(
         title=APP_NAME, version=APP_VERSION, redoc_url=None, lifespan=lifespan,
@@ -98,6 +115,11 @@ def create_app() -> FastAPI:
     )
     app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(DemoGuard)  # does nothing unless KOSHA_DEMO is on
+
+    @app.exception_handler(TaxonomyError)
+    def broken_rule(_, exc: TaxonomyError):
+        return JSONResponse({"detail": exc.message}, exc.status)
+
     api = APIRouter(prefix=API_PREFIX)
     api.include_router(auth.public)  # public-config and first-run setup: no sign-in
     api.include_router(auth.router)
@@ -105,7 +127,7 @@ def create_app() -> FastAPI:
         api.include_router(module.router)
     # Everything below needs a signed-in user or a bearer token.
     protected = [Depends(auth.current_user)]
-    for module in (captures, items, tags, misc, search, lists, removals, pipeline, ai, account, portability):
+    for module in (captures, taxonomy, items, intent, misc, search, lists, removals, pipeline, ai, account, portability):
         api.include_router(module.router, dependencies=protected)
     if not public_docs:
         api.add_api_route("/openapi.json", lambda: app.openapi(), dependencies=protected, include_in_schema=False)

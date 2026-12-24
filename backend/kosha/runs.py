@@ -1,117 +1,330 @@
-"""Label runs (SEARCH_DESIGN.md G.3): an experiment gets its own tag namespace,
-so a strategy builds a trial tree over the same items without touching the
-real one (`main`). A run owns its ledger rows (`meta.run_id`), can be compared
-with another run, and can be promoted into `main` as proposed tags.
+"""Organization runs: a trial copies the active taxonomy (the same stable ids),
+an agent reshapes and fills it without touching what the owner sees, and the
+owner promotes it, or not. Promoting and rolling back move one pointer
+(`user_active_runs`) and then apply the owner's rulings to the run that became
+active, so nothing they filed by hand is lost either way.
+
+A run owns its ledger rows (`meta.run_id`) and can be compared with another.
 """
+import hashlib
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
-from kosha.config import DEFAULT_NAMESPACE
+from kosha import trace_store
+from kosha.config import DEFAULT_DOUBTFUL_BELOW
+from kosha.confirm import confirm_ok, confirm_token, digest_of
+from kosha.db import lock_tree
+from kosha.items_query import state_condition
 from kosha.jev import run_budget, run_spend
-from kosha.models import ItemTag, LabelRun, SpendLedger
-from kosha.pipeline import writes
+from kosha.models import Category, Facet, FacetValue, Item, ItemCategory, ItemFacet, OrganizationRun, SpendLedger
 from kosha.prefs import load_settings
+from kosha.taxonomy_service import (
+    TRIAL_STATUSES,
+    Loaded,
+    TaxonomyError,
+    active_run_id,
+    decide,
+    decisions_version,
+    delete_category,
+    fork,
+    get_run,
+    label,
+    load,
+    pointer,
+    project,
+    reconcile,
+    save_batch,
+    snapshot,
+    unlabel,
+)
 
-NAMESPACE_PREFIX = "run-"
-
-COVERAGE_SQL = text("""
-SELECT count(*) AS items,
-  count(*) FILTER (WHERE EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND t.namespace = :ns
-                                   AND t.role = 'primary' AND NOT t.removed_by_user)) AS with_primary,
-  count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND t.namespace = :ns
-                                       AND NOT t.removed_by_user)) AS untagged,
-  (SELECT count(*) FROM tags g WHERE g.user_id = :u AND g.namespace = :ns) AS tags,
-  (SELECT count(*) FROM item_tags t JOIN items x ON x.id = t.item_id
-    WHERE x.user_id = :u AND t.namespace = :ns AND NOT t.removed_by_user) AS tag_rows
-FROM items i WHERE i.user_id = :u AND i.is_saved AND i.archived_at IS NULL
-""")
-
-
-class RunError(ValueError):
-    pass
-
-
-def get_run(session: Session, user_id: int, run_id: int) -> LabelRun:
-    run = session.get(LabelRun, run_id)
-    if run is None or run.user_id != user_id:
-        raise RunError(f"No label run {run_id}")
-    return run
+VISIBLE = (Item.is_saved, Item.archived_at.is_(None))  # the items every count is about
 
 
-def start(session: Session, user_id: int, name: str, strategy: str, budget_usd: float | None = None) -> LabelRun:
-    """Open a run with an empty namespace of its own. `query` and `tags`
-    calls that pass this run's id read and write that namespace. The budget
-    kept is `jev.run_budget`: never None, never over `jev_run_max_budget_usd`."""
+def start(session: Session, user_id: int, name: str, strategy: str, budget_usd: float | None = None, empty: bool = False,
+          max_categories: int | None = None) -> OrganizationRun:
+    """Open a trial run. It starts with the active run's categories and facets
+    (nothing filed yet), or with none when `empty`. The budget kept is
+    `jev.run_budget`: never None, never over `jev_run_max_budget_usd`."""
     budget_usd = run_budget(load_settings(session, user_id), budget_usd)  # the owner's maximum wins over the agent's wish
-    run = LabelRun(user_id=user_id, strategy=strategy, namespace="", params={"name": name, "budget_usd": budget_usd})
+    lock_tree(session, user_id)
+    active = get_run(session, user_id)
+    if max_categories is not None and max_categories < 1:
+        raise TaxonomyError("max_categories is at least 1")
+    run = OrganizationRun(user_id=user_id, name=name, strategy=strategy, status="running",
+                          max_categories=max_categories or active.max_categories, params={"budget_usd": budget_usd, "forked_from": active.id})
     session.add(run)
     session.flush()
-    run.namespace = f"{NAMESPACE_PREFIX}{run.id}"
+    if not empty:
+        fork(session, active, run)
     session.commit()
     return run
 
 
-def status(session: Session, user_id: int, run: LabelRun) -> dict:
-    """Coverage (share of saved items with a primary tag in the run's
-    namespace), counts and spend. `uncached_usd` is what the run's Jev calls
-    would have cost with an empty cache, so a run that reused another run's
-    answers is not flattered."""
-    row = session.execute(COVERAGE_SQL, {"u": user_id, "ns": run.namespace}).one()
+def _count(session: Session, user_id: int, *where) -> int:
+    return session.scalar(select(func.count()).select_from(Item).where(Item.user_id == user_id, *VISIBLE, *where)) or 0
+
+
+def doubtful(run_id: int):
+    """Items the scorer filed, but not surely."""
+    return Item.id.in_(select(ItemCategory.item_id).where(ItemCategory.run_id == run_id, ItemCategory.source == "classifier",
+                                                          ItemCategory.confidence < DEFAULT_DOUBTFUL_BELOW))
+
+
+def status(session: Session, user_id: int, run: OrganizationRun) -> dict:
+    """Coverage (share of saved items that are filed), counts and spend.
+    `uncached_usd` is what the run's paid calls would have cost with an empty
+    cache, so a run that reused another run's answers is not flattered."""
+    total = _count(session, user_id)
+    placed = _count(session, user_id, state_condition("placed", run.id))
     uncached = session.scalar(select(func.coalesce(func.sum(SpendLedger.meta["uncached_usd"].as_float()), 0.0)).where(
         SpendLedger.user_id == user_id, SpendLedger.meta["run_id"].as_integer() == run.id))
-    end = run.finished_at or datetime.now(UTC)
-    return {"run": run.id, "name": (run.params or {}).get("name"), "strategy": run.strategy, "namespace": run.namespace,
-            "status": run.status, "items": row.items, "with_primary": row.with_primary,
-            "coverage": round(row.with_primary / row.items, 4) if row.items else 0.0, "untagged": row.untagged,
-            "tags": row.tags, "tag_rows": row.tag_rows, "spend_usd": round(run_spend(session, user_id, run.id), 6),
-            "uncached_usd": round(float(uncached), 6), "budget_usd": (run.params or {}).get("budget_usd"),
-            "minutes": round((end - run.started_at).total_seconds() / 60, 1)}
+    now = pointer(session, user_id)
+    end = run.finished_at or run.promoted_at or datetime.now(UTC)
+    return {"run": run.id, "name": run.name, "strategy": run.strategy,
+            "status": "active" if run.id == now.active_run_id else "previous" if run.id == now.previous_run_id else run.status,
+            "items": total, "placed": placed, "coverage": round(placed / total, 4) if total else 0.0,
+            **{state: _count(session, user_id, state_condition(state, run.id)) for state in ("facet_only", "unplaced", "unscored", "skipped")},
+            "doubtful": _count(session, user_id, doubtful(run.id)),
+            "categories": session.scalar(select(func.count()).select_from(Category).where(Category.run_id == run.id)),
+            "spend_usd": round(run_spend(session, user_id, run.id), 6), "uncached_usd": round(float(uncached), 6),
+            "budget_usd": (run.params or {}).get("budget_usd"), "minutes": round((end - run.created_at).total_seconds() / 60, 1)}
 
 
-def close(session: Session, user_id: int, run: LabelRun) -> dict:
-    """Finish a run and keep its final coverage and spend on the row."""
-    if run.status == "running":
-        run.status, run.finished_at = "finished", datetime.now(UTC)
+def out(session: Session, user_id: int, run: OrganizationRun) -> dict:
+    """One run for the web app: `trial` covers every run that was not promoted yet."""
+    s = status(session, user_id, run)
+    active = active_run_id(session, user_id)
+    return {"id": run.id, "name": run.name, "status": "trial" if s["status"] in TRIAL_STATUSES else s["status"], "created_at": run.created_at,
+            "total": s["items"], "placed": s["placed"], "uncategorized": s["unplaced"] + s["unscored"], "doubtful": s["doubtful"],
+            "moved": 0 if run.id == active else len(diff(session, user_id, run.id, active)), "spend_usd": s["spend_usd"],
+            "has_trace": trace_store.page(run.id) is not None}
+
+
+def listed(session: Session, user_id: int) -> list[OrganizationRun]:
+    """The active run, the one before it, and every open trial, newest first."""
+    now = pointer(session, user_id)
+    return list(session.scalars(select(OrganizationRun).where(OrganizationRun.user_id == user_id, or_(
+        OrganizationRun.id.in_([i for i in (now.active_run_id, now.previous_run_id) if i]), OrganizationRun.status.in_(TRIAL_STATUSES)))
+        .order_by(OrganizationRun.id.desc())))
+
+
+def close(session: Session, user_id: int, run: OrganizationRun, discard: bool = False) -> dict:
+    """An agent has finished a trial: it waits for the owner's review (or is
+    thrown away). Its spend is kept on the row and its trace is closed."""
+    if run.status not in TRIAL_STATUSES:
+        raise TaxonomyError(f"Run {run.id} is not an open trial", 409)
+    run.status, run.finished_at = "discarded" if discard else "review", datetime.now(UTC)
     result = status(session, user_id, run)
-    run.coverage, run.spend_usd = result["coverage"], Decimal(str(result["spend_usd"]))
+    run.spend_usd = Decimal(str(result["spend_usd"]))
     session.commit()
+    trace_store.close(run.id)
     return result
 
 
 def compare(session: Session, user_id: int, run_ids: list[int]) -> str:
     """The same measures side by side, one column per run."""
     stats = [status(session, user_id, get_run(session, user_id, i)) for i in run_ids]
-    rows = ["run", "name", "strategy", "status", "coverage", "with_primary", "untagged", "tags", "tag_rows",
+    rows = ["run", "name", "strategy", "status", "coverage", "placed", "facet_only", "unplaced", "unscored", "doubtful", "categories",
             "spend_usd", "uncached_usd", "minutes"]
     return "\n".join(f"{key}: " + " | ".join(str(s[key]) for s in stats) for key in rows)
 
 
-def promote(session: Session, user_id: int, run: LabelRun, confirm: str | None = None) -> dict:
-    """Copy a run's tree and tag rows into `main`. New tags arrive proposed;
-    rows arrive as agent rows, so tags the user removed or attached by hand
-    are left alone. Always a preview first: the confirm token is bound to the
-    run and to the exact tags and (item, tag) pairs that would be copied."""
-    paths = writes.tag_paths(session, user_id, run.namespace)
-    rows = list(session.scalars(select(ItemTag).where(ItemTag.namespace == run.namespace, ~ItemTag.removed_by_user,
-                                                      ItemTag.tag_id.in_(paths))))
-    new_tags = [path for _, path in paths.values() if writes.find_tag(session, user_id, DEFAULT_NAMESPACE, path) is None]
-    # Bound to exactly what would be copied: every tag path and every (item, tag path) pair.
-    digest = writes.digest_of("promote", run.id, sorted(path for _, path in paths.values()),
-                              sorted((r.item_id, paths[r.tag_id][1]) for r in rows))
-    preview = {"run": run.id, "tags": len(paths), "new_tags": len(new_tags), "tag_rows": len(rows),
-               "items": len({r.item_id for r in rows})}
-    if not writes.confirm_ok(user_id, digest, confirm):
-        return {**preview, "applied": False, "sample_new_tags": sorted(new_tags)[:5], "confirm": writes.confirm_token(user_id, digest)}
-    main_id = {}
-    for tag, path in sorted(paths.values(), key=lambda pair: pair[1].count("/")):  # parents first
-        target = writes.find_tag(session, user_id, DEFAULT_NAMESPACE, path) or writes.create_tag_path(session, user_id, DEFAULT_NAMESPACE, path)
-        if target.description is None:
-            target.description = tag.description
-        main_id[tag.id] = target.id
-    counts, batch_id = writes.apply_tags(session, user_id, DEFAULT_NAMESPACE,
-                                         [(r.item_id, main_id[r.tag_id], r.role, r.confidence) for r in rows])
+# --- What differs between two runs --------------------------------------------
+def _shared_keys(new: Loaded, old: Loaded) -> dict[int, str]:
+    """A key per category row of either run that says "the same category": the
+    stable id, or the path when a run was built without forking."""
+    keys = {c.id: sid for side in (new, old) for sid, c in side.categories.items()}
+    only_old = {old.path(s).casefold(): s for s in old.categories if s not in new.categories}
+    for sid, c in new.categories.items():
+        if sid not in old.categories and (twin := only_old.get(new.path(sid).casefold())):
+            keys[c.id] = twin
+    return keys
+
+
+def _main_categories(session: Session, user_id: int, run_id: int) -> dict[int, int]:
+    return dict(session.execute(select(ItemCategory.item_id, ItemCategory.category_id).join(Item, Item.id == ItemCategory.item_id).where(
+        ItemCategory.user_id == user_id, ItemCategory.run_id == run_id, ItemCategory.role == "primary", *VISIBLE)).all())
+
+
+def diff(session: Session, user_id: int, run_id: int, against_id: int) -> dict[int, tuple[str, int | None]]:
+    """Every item whose main category differs: {item id: (moved | added | removed, the category it had)}."""
+    keys = _shared_keys(load(session, get_run(session, user_id, run_id)), load(session, get_run(session, user_id, against_id)))
+    new, old = _main_categories(session, user_id, run_id), _main_categories(session, user_id, against_id)
+    changed = {}
+    for item_id in new.keys() | old.keys():
+        now, before = new.get(item_id), old.get(item_id)
+        if before is None:
+            changed[item_id] = ("added", None)
+        elif now is None:
+            changed[item_id] = ("removed", before)
+        elif keys[now] != keys[before]:
+            changed[item_id] = ("moved", before)
+    return changed
+
+
+def gains_and_losses(session: Session, user_id: int, run_id: int, against_id: int) -> tuple[dict[int, int], dict[int, int], set[int]]:
+    """Per category of the run, its whole branch counted: items it has that the
+    same category did not have before, items it no longer has, and the
+    categories that are new."""
+    new, old = load(session, get_run(session, user_id, run_id)), load(session, get_run(session, user_id, against_id))
+    keys = _shared_keys(new, old)
+    by_key: dict[str, list[set[int]]] = {}
+    for side, loaded in enumerate((new, old)):
+        for item_id, category_id in session.execute(select(ItemCategory.item_id, ItemCategory.category_id).join(
+                Item, Item.id == ItemCategory.item_id).where(ItemCategory.run_id == loaded.run.id, ItemCategory.user_id == user_id, *VISIBLE)):
+            for ancestor in str(loaded.category_by_id[category_id].path).split("."):
+                by_key.setdefault(keys[int(ancestor)], [set(), set()])[side].add(item_id)
+    gained, lost, fresh = {}, {}, set()
+    known = {keys[c.id] for c in old.categories.values()}
+    for c in new.categories.values():
+        now, before = by_key.get(keys[c.id], [set(), set()])
+        gained[c.id], lost[c.id] = len(now - before), len(before - now)
+        if keys[c.id] not in known:
+            fresh.add(c.id)
+    return gained, lost, fresh
+
+
+# --- Reviewing a trial ----------------------------------------------------------
+def review(session: Session, user_id: int, run: OrganizationRun, category_id: int, verdict: str | None, *, to: str = "previous",
+           exceptions: dict[int, str] | None = None) -> dict:
+    """The owner's word on one category of a trial, with everything inside it.
+
+    Approving accepts what is filed there except `exceptions` ({item id:
+    "previous" | "uncategorized"}). Those are rulings: the item is ruled out of
+    this category, and "previous" also pins it where the library has it now.
+    Rejecting empties the category in this run only (nothing is ruled for later
+    runs), and `to` says whether its items go back to where they were. Pins stay."""
+    if run.status not in TRIAL_STATUSES:
+        raise TaxonomyError(f"Run {run.id} is not an open trial", 409)
+    lock_tree(session, user_id)
+    loaded, active = load(session, run), load(session, get_run(session, user_id))
+    if category_id not in loaded.category_by_id:
+        raise TaxonomyError("No such category in this run", 404)
+    top = str(loaded.category_by_id[category_id].stable_id)
+    branch = [s for s in loaded.categories if s == top or top in loaded.core.tree.ancestors_of(s)]
+    inside = _in_branch(session, run.id, [loaded.categories[s].id for s in branch])
+    exceptions = {} if verdict != "approved" else exceptions or {}
+    if set(exceptions) - inside.keys():
+        raise TaxonomyError("Some of these posts are no longer in this category. Reload and look again.", 409)
+    moving = exceptions if verdict == "approved" else dict.fromkeys(inside, to) if verdict == "rejected" else {}
+    marks = (run.params or {}).get("review", {})
+    before = {**snapshot(session, user_id, list(moving), [run.id, active.run.id]), "review": marks}
+    # Where each item goes back to: its main category in the library, when this run has it outside the branch.
+    keys, main = _shared_keys(loaded, active), _main_categories(session, user_id, active.run.id)
+    home = {i: keys[main[i]] for i, where in moving.items() if where == "previous" and i in main}
+    home = {i: s for i, s in home.items() if s in loaded.categories and s not in branch}
+    if verdict == "approved" and moving:
+        for item_id in moving:
+            for stable_id in inside[item_id]:
+                decide(session, user_id, [item_id], loaded, kind="category", decision="rejected", stable_id=stable_id)
+        for stable_id in set(home.values()):
+            decide(session, user_id, [i for i, s in home.items() if s == stable_id], loaded, kind="category", stable_id=stable_id, role="primary")
+        for side in (loaded, active):
+            reconcile(session, side, list(moving))
+    elif moving:
+        for stable_id in branch:
+            unlabel(session, loaded, [i for i, held in inside.items() if stable_id in held], stable_id)
+        label(session, loaded, [(i, s, "primary", None) for i, s in home.items()])
+    run.params = {**(run.params or {}), "review": {**{k: v for k, v in marks.items() if k not in branch}, **(dict.fromkeys(branch, verdict) if verdict else {})}}
+    batch = save_batch(session, user_id, before)
     session.commit()
-    return {**preview, "applied": True, **counts, "batch_id": batch_id}
+    return {"undo_batch_id": batch, "moved_back": len(home), "uncategorized": len(moving) - len(home)}
+
+
+def _in_branch(session: Session, run_id: int, category_ids: list[int]) -> dict[int, list[str]]:
+    """{item id: stable ids of the categories among these that hold it}"""
+    held: dict[int, list[str]] = {}
+    for item_id, stable_id in session.execute(select(ItemCategory.item_id, Category.stable_id).join(Category, Category.id == ItemCategory.category_id)
+                                              .where(ItemCategory.run_id == run_id, ItemCategory.category_id == func.any(category_ids))):
+        held.setdefault(item_id, []).append(str(stable_id))
+    return held
+
+
+def _drop_rejected(session: Session, loaded: Loaded, active: Loaded) -> Loaded:
+    """Categories this trial invented and the owner rejected do not enter the library, unless something is still filed there."""
+    marks = (loaded.run.params or {}).get("review", {})
+    new = [s for s in loaded.categories if marks.get(s) == "rejected" and s not in active.categories]
+    held = {str(s) for s in session.scalars(select(Category.stable_id).join(ItemCategory, ItemCategory.category_id == Category.id)
+                                            .where(Category.run_id == loaded.run.id))}
+    kept = {a for s in loaded.categories if s in held or s not in new for a in (s, *loaded.core.tree.ancestors_of(s))}
+    for stable_id in reversed(new):  # the deepest first
+        if stable_id not in kept:
+            delete_category(session, loaded.run, loaded.categories[stable_id].id)
+    return load(session, loaded.run)
+
+
+# --- Promote and roll back ------------------------------------------------------
+def _taxonomy_digest(loaded: Loaded) -> str:
+    return hashlib.sha256(repr((loaded.core.tree.categories, loaded.core.facets, loaded.core.retired)).encode()).hexdigest()
+
+
+def _assignment_digest(session: Session, run_id: int) -> str:
+    """What is filed where in a whole run, as one value."""
+    parts = []
+    for model, columns in ((ItemCategory, (ItemCategory.item_id, ItemCategory.category_id, ItemCategory.role, ItemCategory.source)),
+                           (ItemFacet, (ItemFacet.item_id, ItemFacet.facet_value_id, ItemFacet.source))):
+        rows = session.execute(select(*columns).where(model.run_id == run_id).order_by(*columns)).all()
+        parts.append(hashlib.sha256(repr([tuple(r) for r in rows]).encode()).hexdigest())
+    return "|".join(parts)
+
+
+def _switch(session: Session, user_id: int, target: OrganizationRun, action: str, confirm: str | None) -> dict:
+    """Make `target` the active run. Always a preview first: its token is bound
+    to both runs, to the target's taxonomy and filing, and to the owner's
+    rulings, so what is applied is what was shown."""
+    lock_tree(session, user_id)
+    now = pointer(session, user_id)
+    active = now.active_run_id
+    loaded = load(session, target)
+    digest = digest_of(action, active, target.id, _taxonomy_digest(loaded), _assignment_digest(session, target.id),
+                       decisions_version(session, user_id))
+    confirmed = confirm_ok(user_id, digest, confirm)
+    if confirm and not confirmed:
+        raise TaxonomyError("The library or this run changed since the preview. Look at the new numbers and confirm again.", 409)
+    before = _main_categories(session, user_id, target.id)
+    savepoint = session.begin_nested()
+    if action == "promote":
+        loaded = _drop_rejected(session, loaded, load(session, get_run(session, user_id, active)))
+    missing = project(session, loaded)
+    changed = [kind for kind, _ in diff(session, user_id, target.id, active).values()]
+    after = _main_categories(session, user_id, target.id)
+    pinned = set(session.scalars(select(ItemCategory.item_id).where(ItemCategory.run_id == target.id, ItemCategory.source == "human")))
+    result = {"run": target.id, "applied": confirmed, "moved": changed.count("moved"), "newly_placed": changed.count("added"),
+              "no_longer_placed": changed.count("removed"), "decisions_kept": len(pinned),
+              "decisions_changed": sum(before.get(i) != after.get(i) for i in before.keys() | after.keys()), "missing_targets": missing}
+    if not confirmed:
+        savepoint.rollback()
+        session.rollback()  # and the tree lock goes
+        return {**result, "confirm_token": confirm_token(user_id, digest)}
+    savepoint.commit()
+    if now.previous_run_id not in (None, target.id):
+        get_run(session, user_id, now.previous_run_id).status = "archived"
+    target.status, target.promoted_at = "promoted", datetime.now(UTC)
+    now.previous_run_id, now.active_run_id = active, target.id
+    if action == "promote":  # the owner took the run as a whole: what an agent had proposed in it is accepted
+        for model in (Category, Facet, FacetValue):
+            session.execute(update(model).where(model.run_id == target.id, model.status == "proposed").values(status="approved"))
+    session.commit()
+    return result
+
+
+def promote(session: Session, user_id: int, run: OrganizationRun, confirm: str | None = None) -> dict:
+    """Show a trial run as the library, with the owner's rulings applied to it."""
+    if run.status not in TRIAL_STATUSES:
+        raise TaxonomyError(f"Run {run.id} is not an open trial", 409)
+    result = _switch(session, user_id, run, "promote", confirm)
+    if result["applied"]:
+        trace_store.close(run.id)
+    return result
+
+
+def rollback(session: Session, user_id: int, confirm: str | None = None) -> dict:
+    """Back to the run before this one, with every ruling the owner made since. Doing it again returns."""
+    previous = pointer(session, user_id).previous_run_id
+    if previous is None:
+        raise TaxonomyError("There is no earlier run to go back to", 409)
+    return _switch(session, user_id, get_run(session, user_id, previous), "rollback", confirm)

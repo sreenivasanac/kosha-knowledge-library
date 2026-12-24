@@ -28,6 +28,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://kosha:kosha@db:5432/kosha
       KOSHA_MEDIA_DIR: /data/media
+      KOSHA_TRACE_DIR: /data/traces
       # Fail with a clear message instead of starting half-configured.
       KOSHA_SECRET_KEY: ${KOSHA_SECRET_KEY:?set KOSHA_SECRET_KEY in .env}
       # KOSHA_ADMIN_EMAIL / KOSHA_ADMIN_PASSWORD are optional (read from .env when set):
@@ -37,6 +38,7 @@ services:
       - "127.0.0.1:${KOSHA_PORT:-8080}:8000"
     volumes:
       - media:/data/media
+      - traces:/data/traces
     depends_on:
       db:
         condition: service_healthy
@@ -51,3 +53,4 @@ services:
 volumes:
   pgdata:
   media:
+  traces:

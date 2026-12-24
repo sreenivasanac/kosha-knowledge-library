@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
 from kosha.app import app
+from tests.helpers import category, filed
 from tests.xfix import NOV_10, bookmarks_page, entry, envelope, sort_index, timeline, tweet
 
 
@@ -64,7 +65,7 @@ def test_item_rows_and_filters(client):
     facets = client.get("/api/facets").json()
     assert facets["sources"] == [{"value": "x", "count": 6}] and facets["years"] == [{"value": "2026", "count": 6}]
     stats = client.get("/api/stats").json()
-    assert (stats["items"], stats["context_items"], stats["unavailable"], stats["untagged"]) == (6, 1, 1, 6)
+    assert (stats["items"], stats["context_items"], stats["unavailable"], stats["uncategorized"]) == (6, 1, 1, 6)
 
     detail = client.get(f"/api/items/{rows['1001']['id']}").json()
     assert detail["quoted"]["body"] == "Quoted & original" and detail["thread_items"] == []
@@ -77,20 +78,23 @@ def test_patch_bulk_undo_archive_delete(client):
     seed(client, 3)
     items = client.get("/api/items").json()["items"]
     ids = [i["id"] for i in items]
-    tag = client.post("/api/tags", json={"name": "AI"}).json()
+    ai = category(client, "AI")
     client.patch(f"/api/items/{ids[0]}", json={"note": "keep", "starred": True})
 
-    done = client.post("/api/items/bulk", json={"ids": ids, "archived": True, "starred": False, "add_tag_ids": [tag["id"]]}).json()
-    assert done["updated"] == 3
+    done = client.post("/api/items/bulk", json={"ids": ids, "archived": True, "starred": False}).json()
+    filing = client.post("/api/items/filing", json={"ids": ids, "categories": [{"id": ai["id"]}]}).json()
+    assert done["updated"] == filing["updated"] == 3
     assert client.get("/api/items").json()["total"] == 0
     archived = client.get("/api/items", params={"archived": "true"}).json()
-    assert archived["total"] == 3 and archived["items"][0]["tags"][0]["name"] == "AI"
+    assert archived["total"] == 3 and archived["items"][0]["categories"][0]["path"] == ["AI"]
 
     assert client.post(f"/api/undo/{done['undo_batch_id']}").status_code == 204
+    assert filed(client, ids[0]) == {"AI": ("primary", "human")}  # one action, one undo
+    assert client.post(f"/api/undo/{filing['undo_batch_id']}").status_code == 204
     assert client.post(f"/api/undo/{done['undo_batch_id']}").status_code == 409
     back = {i["id"]: i for i in client.get("/api/items").json()["items"]}
     assert len(back) == 3 and back[ids[0]]["starred"] is True and back[ids[0]]["note"] == "keep"
-    assert all(i["tags"] == [] for i in back.values())
+    assert all(i["categories"] == [] for i in back.values())
 
     assert client.delete(f"/api/items/{ids[0]}").status_code == 204
     assert client.get(f"/api/items/{ids[0]}").status_code == 404

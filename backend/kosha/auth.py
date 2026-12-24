@@ -34,6 +34,7 @@ from kosha.config import (
 from kosha.db import get_session
 from kosha.models import ApiToken, AuthLink, DemoQueryVector, User
 from kosha.prefs import ADMIN, load_instance
+from kosha.taxonomy_service import bootstrap
 
 _hasher = PasswordHasher()
 ENV_TOKEN_NAME = "env"
@@ -97,6 +98,7 @@ def new_user(session: Session, email: str, password: str, name: str | None, role
     except IntegrityError:  # two sign-ups with the same email at once
         session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists") from None
+    bootstrap(session, user.id)
     return user
 
 
@@ -138,6 +140,7 @@ def create_admin(session: Session) -> User:
     if not user.password_hash or not verify_password(user.password_hash, settings.kosha_admin_password):
         user.password_hash = hash_password(settings.kosha_admin_password)
     session.flush()
+    bootstrap(session, user.id)
     if settings.kosha_api_token:
         token_hash = hash_token(settings.kosha_api_token)
         token = session.scalar(select(ApiToken).where(ApiToken.user_id == user.id, ApiToken.name == ENV_TOKEN_NAME))
