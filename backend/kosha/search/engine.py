@@ -10,6 +10,7 @@ import math
 import re
 import secrets
 import time
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import ColumnElement, and_, case, delete, func, literal, literal_column, or_, select, text, true
@@ -225,11 +226,12 @@ def _tie_break(session: Session, fused: list[tuple[int, float]]) -> list[tuple[i
     return sorted(((i, s * boost(i)) for i, s in fused), key=lambda pair: (-pair[1], pair[0]))
 
 
-def rank_all(session: Session, user_id: int, query: Query, mode: str, extra_where: list) -> tuple[list[int], list[float], str | None, set[int]]:
+def rank_all(session: Session, user_id: int, query: Query, mode: str, extra_where: list, run_id: int | None = None,
+             moved: Collection[int] | None = None) -> tuple[list[int], list[float], str | None, set[int]]:
     """Run the rankers the mode asks for and fuse them. Returns (ids best
     first, their scores, a notice for the UI or None, the ids that are strong
     matches: see STRONG_*)."""
-    where = compile_filter(session, user_id, query, lift_rank_atoms=True) + extra_where
+    where = compile_filter(session, user_id, query, lift_rank_atoms=True, run_id=run_id, moved=moved) + extra_where
     w_kw, w_sem = fusion_weights(query.rank_text, mode)
     rankings, notice = [], None
     keyword_hits: list[tuple[int, float]] = []
@@ -268,10 +270,11 @@ def rank_all(session: Session, user_id: int, query: Query, mode: str, extra_wher
     return [i for i, _ in fused], [s for _, s in fused], notice, strong
 
 
-def rank(session: Session, user_id: int, query: Query, mode: str, extra_where: list) -> tuple[list[int], list[float], str | None]:
+def rank(session: Session, user_id: int, query: Query, mode: str, extra_where: list,
+         run_id: int | None = None) -> tuple[list[int], list[float], str | None]:
     """`rank_all` without the strong set: every hit, weaker ones included
     (what a pipeline stage wants: it narrows the set itself)."""
-    return rank_all(session, user_id, query, mode, extra_where)[:3]
+    return rank_all(session, user_id, query, mode, extra_where, run_id)[:3]
 
 
 def snippets(session: Session, query: Query, items: list[Item]) -> dict[int, str]:
@@ -321,14 +324,16 @@ def record_search(session: Session, user_id: int, text: str) -> None:
 
 def search(session: Session, user_id: int, q: str, *, mode: str | None = None, sort: str | None = None,
            page: int = 1, page_size: int = 50, snapshot_id: int | None = None,
-           extra_where: list | None = None, extra_key: str = "", rerank: str = "none", weak: bool = False) -> dict:
+           extra_where: list | None = None, extra_key: str = "", rerank: str = "none", weak: bool = False,
+           run_id: int | None = None, moved: Collection[int] | None = None) -> dict:
     """One page of a search. `mode` defaults to hybrid when the query has text
     to rank by (or `similar:`), and is a plain filter otherwise. `extra_where`
     carries the list endpoint's own filters; `extra_key` names them so a
     snapshot is only reused for the same ones. `rerank` (voyage or jev) reorders
     the head of a ranked result with a paid second stage. A ranked result holds
     the strong matches only; `weak` adds the weaker ones, and `weak_hidden`
-    says how many were left out."""
+    says how many were left out. `run_id` is the organization run whose filing
+    the query reads (None: the active one), `moved` what `is:moved` means there."""
     started = time.perf_counter()
     extra_where = list(extra_where or [])
     query = parse(q)
@@ -352,13 +357,13 @@ def search(session: Session, user_id: int, q: str, *, mode: str | None = None, s
             result["refreshed"] = snapshot_id is not None
             if ranked:
                 try:
-                    ids, scores, result["notice"], strong = rank_all(session, user_id, query, mode, extra_where)
+                    ids, scores, result["notice"], strong = rank_all(session, user_id, query, mode, extra_where, run_id, moved)
                 except EmbeddingError:
                     if not (get_settings().kosha_demo and query.rank_text):
                         raise
                     # The demo has no vector for this text: a by-meaning search is answered by keywords, and says so.
                     mode = result["mode"] = "keyword"
-                    ids, scores, _, strong = rank_all(session, user_id, query, mode, extra_where)
+                    ids, scores, _, strong = rank_all(session, user_id, query, mode, extra_where, run_id, moved)
                     result["notice"] = "demo_keyword_only"
                 if rerank != "none" and query.rank_text:
                     try:
@@ -374,7 +379,7 @@ def search(session: Session, user_id: int, q: str, *, mode: str | None = None, s
                     result["weak_hidden"] = len(ids) - len(kept)
                     ids, scores = [ids[n] for n in kept], [scores[n] for n in kept]
             else:
-                where = compile_filter(session, user_id, query) + extra_where
+                where = compile_filter(session, user_id, query, run_id=run_id, moved=moved) + extra_where
                 ids = list(session.scalars(select(Item.id).where(*where).order_by(func.random()).limit(SNAPSHOT_MAX_ITEMS)))
                 scores = None
             session.execute(delete(ResultSet).where(  # expired snapshots of this user go as new ones arrive
@@ -393,9 +398,9 @@ def search(session: Session, user_id: int, q: str, *, mode: str | None = None, s
             result["scores"] = dict(zip(snapshot.item_ids, snapshot.scores))
         result["snapshot_id"] = snapshot.id
     else:
-        where = compile_filter(session, user_id, query) + extra_where
+        where = compile_filter(session, user_id, query, run_id=run_id, moved=moved) + extra_where
         # A lone `list:` with no sort reads in the list's own order.
-        order = list_order(query, user_id) or order_by(query.sort if sort_key not in (None, "relevance") else ("saved", True))
+        order = list_order(query, user_id) or order_by(query.sort if sort_key not in (None, "relevance") else ("saved", True), run_id)
         items, total = fetch_page(session, user_id, where, page, page_size, order=order)
 
     if page == 1 and canonical and snapshot_id is None:

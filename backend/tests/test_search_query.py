@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from kosha.search.query import And, Not, Or, Pred, QueryError, SetRef, TagRef, Text, parse, to_string
+from kosha.search.query import And, CategoryRef, FacetRef, Not, Or, Pred, QueryError, SetRef, Text, parse, to_string
 
 NOW = datetime(2026, 11, 21, 12, tzinfo=UTC)
 
@@ -49,7 +49,6 @@ def test_comparisons_ranges_and_lists():
     assert tree("duration:<5m") == Pred("duration", "lt", 300)
     assert tree("duration:10m..30m") == Pred("duration", "range", (600, 1800))
     assert tree("duration:>=90s") == Pred("duration", "ge", 90)
-    assert tree("tags:0") == Pred("tags", "eq", 0)
     assert tree("from:@a,b") == Or((Pred("from", "eq", "@a"), Pred("from", "eq", "b")))
     assert tree('from:"Ada Lovelace"') == Pred("from", "eq", "Ada Lovelace")
     assert tree("id:18234,9912") == Or((Pred("id", "eq", 18234), Pred("id", "eq", 9912)))
@@ -70,16 +69,17 @@ def test_dates_are_half_open_ranges():
     assert tree("saved:7d") == Pred("saved", "range", (day(2026, 11, 14, 12), None))
 
 
-def test_tags_and_sets():
-    assert tree("#ai/rag") == TagRef("ai/rag", "subtree")
-    assert tree("#=ai/rag") == TagRef("ai/rag", "exact")
-    assert tree("#ai/rag/*") == TagRef("ai/rag", "below")
-    assert tree('#"deep learning/nlp"') == TagRef("deep learning/nlp", "subtree")
-    assert tree("-#x") == Not(TagRef("x"))
-    assert tree("primary:#ai secondary:rag") == And((TagRef("ai", "subtree", "primary"), TagRef("rag", "subtree", "secondary")))
+def test_categories_facets_and_sets():
+    assert tree("category:ai/rag") == CategoryRef("ai/rag")
+    assert tree("=category:ai/rag") == CategoryRef("ai/rag", exact=True)
+    assert tree('category:"deep learning / nlp"') == CategoryRef("deep learning/nlp")
+    assert tree("category:ai,cooking") == Or((CategoryRef("ai"), CategoryRef("cooking")))
+    assert tree("-category:x") == Not(CategoryRef("x"))
+    assert tree("facet:use/try") == FacetRef("use", "try") and tree('facet:"use/look at it"') == FacetRef("use", "look at it")
+    assert tree("state:uncategorized") == Pred("state", "eq", "uncategorized")
     assert tree("@h7") == SetRef("h7")
-    assert tree("tagged-by:ai #ai conf:<0.85") == And(
-        (Pred("tagged-by", "eq", "ai"), TagRef("ai"), Pred("conf", "lt", 0.85)))
+    assert tree("origin:agent category:ai conf:<0.85") == And(
+        (Pred("origin", "eq", "agent"), CategoryRef("ai"), Pred("conf", "lt", 0.85)))
 
 
 def test_query_level_parts():
@@ -95,7 +95,7 @@ def test_query_level_parts():
 @pytest.mark.parametrize("q", [
     "a b OR c", "a (b OR c) -(d e)", '"hybrid search" -rag retriev* ~pgvectr /x y/', "in:title,note (prompt caching)",
     'title:hnsw note:"to do"', "from:@a,b likes:>1000 duration:<5m posted:2026-03..2026-05 after:30d",
-    '#ai/rag #=ai/rag #ai/rag/* -#"a b" primary:#x tags:0 tagged-by:ai conf:<0.85', "@h7 is:starred has:link type:video",
+    'category:ai/rag =category:ai/rag -category:"a b" facet:use/try -facet:"use/a b" state:unplaced origin:agent conf:<0.85', "@h7 is:starred has:link type:video",
     'folder:"Coding with AI" domain:github.com link:pgvector id:1,2 recent:50', "x sort:likes-asc similar:42 include:archived",
 ])
 def test_canonical_text_round_trips(q):
@@ -122,6 +122,9 @@ def test_canonical_text_round_trips(q):
     ("sort:nope", 5, "Unknown sort"),
     ("in:nowhere x", 3, "Unknown value"),
     ("kind:tool", 0, "not available yet"),
+    ("x facet:use", 8, "a facet and a value"),
+    ("state:sorted", 6, "Unknown value"),
+    ("tags:0", 0, 'Unknown key "tags:"'),
     ("x #", None, None),  # a lone # is just a word
 ])
 def test_errors_carry_a_position(q, position, fragment):
@@ -135,8 +138,8 @@ def test_errors_carry_a_position(q, position, fragment):
 
 
 def test_chips_cover_every_token():
-    chips = parse('from:@a -#x "two words" OR c', NOW).chips
+    chips = parse('from:@a -category:x "two words" OR c', NOW).chips
     assert [(c["kind"], c["text"], c["start"], c["end"]) for c in chips] == [
-        ("qualifier", "from:@a", 0, 7), ("tag", "-#x", 8, 11), ("text", '"two words"', 12, 23),
-        ("operator", "OR", 24, 26), ("text", "c", 27, 28)]
+        ("qualifier", "from:@a", 0, 7), ("qualifier", "-category:x", 8, 19), ("text", '"two words"', 20, 31),
+        ("operator", "OR", 32, 34), ("text", "c", 35, 36)]
     assert chips[0]["key"] == "from" and chips[1]["negated"] is True
