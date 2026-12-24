@@ -196,8 +196,9 @@ def review(session: Session, user_id: int, run: OrganizationRun, category_id: in
     Approving accepts what is filed there except `exceptions` ({item id:
     "previous" | "uncategorized"}). Those are rulings: the item is ruled out of
     this category, and "previous" also pins it where the library has it now.
-    Rejecting empties the category in this run only (nothing is ruled for later
-    runs), and `to` says whether its items go back to where they were. Pins stay."""
+    Rejecting takes out what this run put there, in this run only (nothing is
+    ruled for later runs), and `to` says whether those items go back to where
+    they were. What the library already has there stays, and so do pins."""
     if run.status not in TRIAL_STATUSES:
         raise TaxonomyError(f"Run {run.id} is not an open trial", 409)
     lock_tree(session, user_id)
@@ -210,13 +211,16 @@ def review(session: Session, user_id: int, run: OrganizationRun, category_id: in
     exceptions = {} if verdict != "approved" else exceptions or {}
     if set(exceptions) - inside.keys():
         raise TaxonomyError("Some of these posts are no longer in this category. Reload and look again.", 409)
-    moving = exceptions if verdict == "approved" else dict.fromkeys(inside, to) if verdict == "rejected" else {}
+    keys = _shared_keys(loaded, active)
+    had = _in_branch(session, active.run.id, list(active.category_by_id))
+    arrived = {i: new for i, held in inside.items() if (new := [s for s in held if keys[loaded.categories[s].id] not in had.get(i, ())])}
+    moving = exceptions if verdict == "approved" else dict.fromkeys(arrived, to) if verdict == "rejected" else {}
     marks = (run.params or {}).get("review", {})
     before = {**snapshot(session, user_id, list(moving), [run.id, active.run.id]), "review": marks}
-    # Where each item goes back to: its main category in the library, when this run has it outside the branch.
-    keys, main = _shared_keys(loaded, active), _main_categories(session, user_id, active.run.id)
-    home = {i: keys[main[i]] for i, where in moving.items() if where == "previous" and i in main}
-    home = {i: s for i, s in home.items() if s in loaded.categories and s not in branch}
+    # Where each item goes back to: its main category in the library, when this run has it and that is not where it is now.
+    main, here = _main_categories(session, user_id, active.run.id), {keys[c.id]: s for s, c in loaded.categories.items()}
+    home = {i: here.get(keys[main[i]]) for i, where in moving.items() if where == "previous" and i in main}
+    home = {i: s for i, s in home.items() if s and s not in (inside if verdict == "approved" else arrived)[i]}
     if verdict == "approved" and moving:
         for item_id in moving:
             for stable_id in inside[item_id]:
@@ -227,7 +231,7 @@ def review(session: Session, user_id: int, run: OrganizationRun, category_id: in
             reconcile(session, side, list(moving))
     elif moving:
         for stable_id in branch:
-            unlabel(session, loaded, [i for i, held in inside.items() if stable_id in held], stable_id)
+            unlabel(session, loaded, [i for i, new in arrived.items() if stable_id in new], stable_id)
         label(session, loaded, [(i, s, "primary", None) for i, s in home.items()])
     run.params = {**(run.params or {}), "review": {**{k: v for k, v in marks.items() if k not in branch}, **(dict.fromkeys(branch, verdict) if verdict else {})}}
     batch = save_batch(session, user_id, before)

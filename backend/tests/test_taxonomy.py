@@ -333,6 +333,29 @@ def test_reject_a_category(client, items, trial, to, where):
     assert client.get(f"/api/items/{items[0]}").json()["human_decisions"] == []  # it says nothing about later runs
 
 
+@pytest.mark.parametrize("to", ["previous", "uncategorized"])
+def test_rejecting_a_category_the_library_has_leaves_its_own_posts(client, session, user, items, to):
+    category(client, "Cooking")
+    agent_files(session, user, "Cooking", items[:3], "primary")
+    run_id = runs.start(session, user.id, "try", "embedding").id
+    agent_files(session, user, "Cooking", items, "primary", run_id=run_id)
+    client.post(f"/api/runs/{run_id}/review", json={"category_id": tree(client, run_id)["Cooking"]["id"], "verdict": "rejected", "to": to})
+    assert [in_run(client, run_id, i) for i in items] == [["Cooking"]] * 3 + [[]]  # only what the run put there leaves
+
+
+@pytest.mark.parametrize("body", [{"verdict": "rejected"}, {"verdict": "approved", "exceptions": True}])
+def test_a_post_moved_deeper_goes_back_up(client, session, user, items, body):
+    ai = category(client, "AI")["id"]
+    agent_files(session, user, "AI", items[:1], "primary")
+    run_id = runs.start(session, user.id, "try", "embedding").id
+    category(client, "RAG", parent=tree(client, run_id)["AI"]["id"], run=run_id)
+    agent_files(session, user, "AI/RAG", items[:1], "primary", run_id=run_id)
+    assert in_run(client, run_id, items[0]) == ["AI/RAG"] and ai
+    done = client.post(f"/api/runs/{run_id}/review", json={"category_id": tree(client, run_id)["AI"]["id"], **body, **(
+        {"exceptions": [{"item_id": items[0]}]} if "exceptions" in body else {})}).json()
+    assert in_run(client, run_id, items[0]) == ["AI"] and (done["moved_back"], done["uncategorized"]) == (1, 0)
+
+
 def test_a_rejected_new_category_stays_out_of_the_library(client, session, user, items, trial):
     new = category(client, "Invented", run=trial)
     agent_files(session, user, "Invented", items[:2], "primary", run_id=trial)

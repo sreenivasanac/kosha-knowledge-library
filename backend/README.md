@@ -106,7 +106,7 @@ thread (`kosha/sync/scheduler.py`); it calls X only when the setting is on.
 | `kosha/ask.py` | Ask: the tool-use loop over read-only pipelines, its system prompt and limits |
 | `kosha/media_text.py` | Transcripts and image descriptions: estimate, queue, worker, refresh of summary and search columns |
 | `kosha/pipeline/` | The pipeline `query` engine: `parser.py` (stages, positions), `executor.py` (every stage, the response cap, the grammar text), `writes.py` (preview and confirm tokens, tag/role/state/list writes, undo snapshots) |
-| `kosha/jev.py` | Jev through `constella.jev`: the text an item's question reads, the answer cache, estimates, budgets, ledger rows |
+| `kosha/jev.py` | Jev through `constella.providers`: the text an item's question reads, the answer cache, estimates, budgets, ledger rows |
 | `kosha/runs.py` | Label runs: a trial tag namespace per experiment, coverage and spend, compare, promote |
 | `kosha/add_item.py` | Add a URL or a text as an item (source `web`), with a guarded page fetch |
 | `kosha/mcp_server.py` | The MCP server: six tools at `/mcp` |
