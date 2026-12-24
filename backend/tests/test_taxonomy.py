@@ -743,7 +743,9 @@ def test_undo_changes_nothing_its_write_did_not_touch(client, session, user, ite
             return done.json()["batch_id"], {(run, i) for i in ids}
         if what in ("pin", "reject"):  # a ruling holds in every run
             done = client.post(f"/api/items/{ids[0]}/decisions", params={"run_id": run}, json={"path": [name], "decision": "pinned" if what == "pin" else "rejected"})
-            assert done.status_code in (201, 409), done.text  # a third pin is refused
+            if done.status_code != 201:  # only a third pin is refused
+                pinned = [path for decision, path in filing()["rulings", ids[0]] if decision == "pinned"]
+                assert (what, done.status_code, len(pinned)) == ("pin", 409, 2) and [name] not in pinned, done.text
             return done.json().get("undo_batch_id"), {(where, ids[0]) for where in (library, trial, "rulings")}
         inside = [i for i in items if [name] in [path for path, _, _ in filing()[trial, i]]]
         body = {"category_id": tree(client, trial)[name]["id"], "verdict": "rejected"}

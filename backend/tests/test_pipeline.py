@@ -316,7 +316,7 @@ def test_groups_and_drill_down(session, user, lib):
     def grouped(result, prefix) -> dict[str, set[int]]:
         last = int(re.search(rf"saved @{re.escape(prefix)}1\.\.@{re.escape(prefix)}(\d+)", result["text"])[1])
         sets = {f"{prefix}{n}": session.scalar(select(ResultSet.item_ids).where(ResultSet.name == f"{prefix}{n}")) for n in range(1, last + 1)}
-        assert all(f"@{name}  n={len(ids)}" in result["text"] for name, ids in sets.items())
+        assert all(re.search(rf"@{re.escape(name)}  n={len(ids)}\b", result["text"]) and len(ids) == len(set(ids)) for name, ids in sets.items())
         return {name: set(ids) for name, ids in sets.items()}
 
     result = q(session, user, "all | groups 3 as t viz")
