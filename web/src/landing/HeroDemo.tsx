@@ -7,9 +7,9 @@ import { FileText, Image as ImageIcon, Link as LinkIcon, Play, Search, Sparkles 
 import { useEffect, useRef, useState } from 'react';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { MODES, type Mode } from '../constants';
-import { tokenize } from '../query';
+import { quoteValue, tokenize } from '../query';
 import { HERO } from './copy';
-import { EXAMPLES, SAMPLE_POSTS, SAMPLE_TAGS, searchSample, tagCount, type SamplePost, type SampleType } from './samples';
+import { EXAMPLES, SAMPLE_POSTS, SAMPLE_CATEGORIES, searchSample, categoryCount, type SamplePost, type SampleType } from './samples';
 
 const TYPE_ICON: Record<SampleType, typeof Play> = { text: FileText, video: Play, image: ImageIcon, link: LinkIcon };
 const MODE_LABEL: Record<Mode, string> = { hybrid: 'Hybrid', keyword: 'Keyword', semantic: 'Meaning' };
@@ -42,7 +42,7 @@ function Row({ post, why }: { post: SamplePost; why: boolean }) {
           </p>
         )}
         <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
-          <span className="rounded-sm bg-accent px-1.5 py-0.5 font-medium text-primary">{post.tag.replaceAll('/', ' › ')}</span>
+          <span className="rounded-sm bg-accent px-1.5 py-0.5 font-medium text-primary">{post.category.replaceAll('/', ' › ')}</span>
           <span className="tabular-nums">{post.likes.toLocaleString('en')} likes</span>
         </p>
       </div>
@@ -82,8 +82,8 @@ export function HeroDemo() {
   };
   const result = searchSample(query, mode);
   const example = EXAMPLES.find((e) => e.query.toLowerCase() === query.trim().toLowerCase() && e.mode === mode);
-  const chips = tokenize(query).filter((t) => t.kind === 'qualifier' || t.kind === 'tag');
-  const activeTag = chips.find((t) => t.kind === 'tag')?.value?.toLowerCase();
+  const chips = tokenize(query).filter((t) => t.kind === 'qualifier');
+  const activeCategory = chips.find((t) => t.key === 'category')?.value?.toLowerCase();
 
   return (
     <figure className="overflow-hidden rounded-xl border border-line bg-surface text-left">
@@ -132,20 +132,20 @@ export function HeroDemo() {
       </div>
 
       <div className="grid md:grid-cols-[12.5rem_minmax(0,1fr)]">
-        <ul aria-label="Tags in the sample library" className="border-line p-2 text-sm max-md:hidden md:border-r">
-          {SAMPLE_TAGS.map((t) => {
-            const on = activeTag === t.path.toLowerCase();
+        <ul aria-label="Categories in the sample library" className="border-line p-2 text-sm max-md:hidden md:border-r">
+          {SAMPLE_CATEGORIES.map((t) => {
+            const on = activeCategory === t.path.toLowerCase();
             return (
               <li key={t.path}>
                 <button
                   aria-pressed={on}
-                  onClick={() => set(on ? '' : `#${t.path.includes(' ') ? `"${t.path}"` : t.path}`, 'keyword')}
+                  onClick={() => set(on ? '' : `category:${quoteValue(t.path)}`, 'keyword')}
                   style={{ paddingLeft: 8 + t.depth * 14 }}
                   className="flex w-full items-center gap-2 rounded-md py-1 pr-2 text-left text-ink-2 hover:bg-sunken aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-primary"
                 >
                   <span aria-hidden className="size-2 shrink-0 rounded-full bg-ink-3" />
                   <span className="min-w-0 flex-1 truncate">{t.name}</span>
-                  <span className="text-xs tabular-nums text-ink-3">{tagCount(t.path)}</span>
+                  <span className="text-xs tabular-nums text-ink-3">{categoryCount(t.path)}</span>
                 </button>
               </li>
             );

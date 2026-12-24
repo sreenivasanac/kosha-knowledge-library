@@ -23,9 +23,9 @@ import { Logo } from './ui';
 const DEMO_FALLBACK_URL = 'https://kosha-demo.pragnyalabs.com';
 
 const MCP_COMMAND = 'claude mcp add --transport http kosha \\\n  https://your-server/mcp \\\n  --header "Authorization: Bearer $KOSHA_API_TOKEN"';
-const PIPELINE = 'where is:untagged\n| hybrid "retrieval augmented generation" | head 200\n| jev "Is this post about retrieval-augmented generation (RAG)?" >= 0.9\n| tag "AI/RAG & Search"';
+const PIPELINE = 'where state:uncategorized\n| hybrid "retrieval augmented generation" | head 200\n| jev "Is this post about retrieval-augmented generation (RAG)?" >= 0.9\n| label "AI/RAG & Search"';
 /** What the server answers when a write is larger than it applies without asking. */
-const PIPELINE_REPLY = '37 items match. More than 25, so nothing is written yet.\nsample: 5 rows (author, summary:60)\nconfirm: run again with token k7f2 to tag all 37';
+const PIPELINE_REPLY = '37 items match. More than 25, so nothing is written yet.\nsample: 5 rows (author, summary:60)\nconfirm: run again with token k7f2 to file all 37';
 const QUICK_START = `git clone ${REPO_URL}\ncd kosha-knowledge-library\ncp .env.example .env     # set the three required values\ndocker compose up -d`;
 
 /** The keys the Keyboard block shows, by their ids in the keymap registry. */
@@ -39,7 +39,7 @@ const FAQ: { q: string; a: string }[] = [
   { q: 'Where is my data?', a: 'On the server you run: posts in a Postgres database, images and videos in a folder on its disk or in an S3-compatible bucket you choose.' },
   { q: 'Can I get it out?', a: 'Yes, at any time. Export everything, or the result of any search, as CSV, bookmarks HTML or JSON. It is also your database: nothing stops you reading it directly.' },
   { q: 'What does the AI cost?', a: 'Kosha itself is free. You bring your own keys and pay the providers directly, and every call is recorded in a spend ledger with a monthly cap you set. Describing and transcribing a library of 6,500 pictures and videos cost $2.30.' },
-  { q: 'Does it work without AI keys?', a: 'Yes. Capture, keyword search, tags, lists and every keyboard shortcut work with no key. A Voyage key adds search by meaning, a Fastino key adds yes/no checks and automatic labelling, and an OpenAI key adds Ask and text from pictures and video.' },
+  { q: 'Does it work without AI keys?', a: 'Yes. Capture, keyword search, categories, lists and every keyboard shortcut work with no key. A Voyage key adds search by meaning, a Fastino key adds yes/no checks and automatic labelling, and an OpenAI key adds Ask and text from pictures and video.' },
   { q: 'Does it work with Claude Code and other agents?', a: 'Yes. Kosha serves an MCP endpoint over HTTP with a bearer token. Claude Code connects with one command; any other MCP client works the same way.' },
   { q: 'Is there a hosted version?', a: 'No. Kosha is self-host only. It is free and there is nothing to subscribe to.' },
 ];
@@ -94,7 +94,7 @@ function Pillar({ n, pillar, children, flip }: { n: number; pillar: (typeof PILL
   );
 }
 
-/** How a proposed tag and three checked posts look. The tag can be approved or rejected, as in the app. */
+/** How a proposed category and four checked posts look. The category can be approved or rejected, as in the app. */
 const CHECKS: { text: string; score: number }[] = [
   { text: 'Hybrid search beat pure vector search on every one of our 40 test questions.', score: 0.97 },
   { text: 'Chunking demo. Watch what happens to recall when the chunk size doubles.', score: 0.94 },
@@ -116,7 +116,7 @@ function OrganiseVisual() {
   return (
     <div className="overflow-hidden rounded-xl border border-line bg-surface">
       <div className="grid sm:grid-cols-[15rem_minmax(0,1fr)]">
-        <ul aria-label="A sample tag tree" className="border-line p-2 text-sm max-sm:border-b sm:border-r">
+        <ul aria-label="A sample category tree" className="border-line p-2 text-sm max-sm:border-b sm:border-r">
           {tree.map(([depth, name, count, proposed]) =>
             proposed && state === 'rejected' ? null : (
               <li key={name} style={{ paddingLeft: 8 + depth * 14 }} className={`flex items-center gap-2 rounded-md py-1 pr-2 ${proposed && state === 'proposed' ? 'bg-accent text-primary' : 'text-ink-2'}`}>
@@ -143,7 +143,7 @@ function OrganiseVisual() {
               </>
             ) : (
               <p aria-live="polite" className="text-sm text-ink-2">
-                {state === 'approved' ? 'Approved. It is now a tag like any other.' : 'Rejected. It is remembered, so it is not proposed again.'}{' '}
+                {state === 'approved' ? 'Approved. It joins your library with its posts.' : 'Rejected. Its posts go back to where they were.'}{' '}
                 <button className="text-primary hover:underline max-sm:min-h-11" onClick={() => setState('proposed')}>
                   Undo
                 </button>
@@ -158,7 +158,7 @@ function OrganiseVisual() {
         </p>
         <ul className="divide-y divide-line text-sm">
           {CHECKS.map((c) => {
-            // A rejected tag files nothing; a proposed one shows what it would do.
+            // A rejected category files nothing; a proposed one shows what it would do.
             const verdict = state === 'rejected' ? 'Not filed' : c.score >= CONFIDENT ? 'Filed' : c.score >= DOUBTFUL ? 'Shown to you' : 'Left out';
             return (
               <li key={c.text} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-4 py-2.5">
@@ -330,7 +330,7 @@ export function Landing() {
           <Pillar n={3} pillar={PILLARS[2]}>
             <div className="flex flex-col gap-3">
               <Code label="Connect Claude Code">{MCP_COMMAND}</Code>
-              <Code label="One pipeline: find, check, tag" reply={PIPELINE_REPLY}>
+              <Code label="One pipeline: find, check, file" reply={PIPELINE_REPLY}>
                 {PIPELINE}
               </Code>
             </div>
