@@ -152,6 +152,10 @@ def shared_keys(new: Loaded, old: Loaded) -> dict[int, str]:
     return keys
 
 
+def _both(session: Session, user_id: int, run_id: int, against_id: int) -> tuple[Loaded, Loaded]:
+    return load(session, get_run(session, user_id, run_id)), load(session, get_run(session, user_id, against_id))
+
+
 def _filed(session: Session, user_id: int, run_id: int) -> dict[int, dict[int, str]]:
     """{item id: {category id: role}}"""
     held: dict[int, dict[int, str]] = {}
@@ -173,7 +177,7 @@ def diff(session: Session, user_id: int, run_id: int, against_id: int) -> dict[i
     """Every item filed differently: {item id: (what changed, the main category it had)}.
     The main category "moved", was "added" or "removed"; or it is the same and
     the item gained or lost another one ("second")."""
-    keys = shared_keys(load(session, get_run(session, user_id, run_id)), load(session, get_run(session, user_id, against_id)))
+    keys = shared_keys(*_both(session, user_id, run_id, against_id))
     new, old = _filed(session, user_id, run_id), _filed(session, user_id, against_id)
     main, main_before = _main_of(new), _main_of(old)
     changed = {}
@@ -206,7 +210,7 @@ def arrivals(session: Session, user_id: int, new: Loaded, old: Loaded) -> dict[i
 
 
 def arrived_in(session: Session, user_id: int, run_id: int, against_id: int, category_id: int) -> set[int]:
-    new, old = load(session, get_run(session, user_id, run_id)), load(session, get_run(session, user_id, against_id))
+    new, old = _both(session, user_id, run_id, against_id)
     if category_id not in new.category_by_id:
         raise TaxonomyError("No such category in this run", 404)
     return arrivals(session, user_id, new, old)[category_id]
@@ -215,7 +219,7 @@ def arrived_in(session: Session, user_id: int, run_id: int, against_id: int, cat
 def no_arrival(session: Session, user_id: int, run_id: int, against_id: int) -> set[int]:
     """The items still filed that changed without arriving in any category: they
     lost a second one, or another of theirs became the main one."""
-    new, old = load(session, get_run(session, user_id, run_id)), load(session, get_run(session, user_id, against_id))
+    new, old = _both(session, user_id, run_id, against_id)
     changed = {i for i, (what, _) in diff(session, user_id, run_id, against_id).items() if what != "removed"}
     return changed.difference(*arrivals(session, user_id, new, old).values())
 
@@ -224,7 +228,7 @@ def gains_and_losses(session: Session, user_id: int, run_id: int, against_id: in
     """Per category of the run, its whole branch counted: how many items arrived
     (see `arrivals`), how many left something inside it, and the categories that
     are new. A post that changed places inside the branch is in both numbers."""
-    new, old = load(session, get_run(session, user_id, run_id)), load(session, get_run(session, user_id, against_id))
+    new, old = _both(session, user_id, run_id, against_id)
     keys = shared_keys(new, old)
     gained = {c: len(items) for c, items in arrivals(session, user_id, new, old).items()}
     left = {keys[c]: len(items) for c, items in arrivals(session, user_id, old, new).items()}
@@ -248,7 +252,7 @@ def review(session: Session, user_id: int, run: OrganizationRun, category_id: in
     if category_id not in loaded.category_by_id:
         raise TaxonomyError("No such category in this run", 404)
     top = str(loaded.category_by_id[category_id].stable_id)
-    branch = [s for s in loaded.categories if s == top or top in loaded.core.tree.ancestors_of(s)]
+    branch = loaded.branch(top)
     inside = _in_branch(session, run.id, [loaded.categories[s].id for s in branch])
     exceptions = {} if verdict != "approved" else exceptions or {}
     if set(exceptions) - inside.keys():

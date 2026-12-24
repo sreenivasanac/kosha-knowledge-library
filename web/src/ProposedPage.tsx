@@ -60,7 +60,7 @@ function Summary({ run, active }: { run: Run; active?: Run }) {
 }
 
 /** Where a post was before this run. Nothing when it stays put. */
-export function DiffBadge({ item }: { item: Item }) {
+function DiffBadge({ item }: { item: Item }) {
   const d = item.diff;
   if (!d || d.status === 'same') return null;
   const was = showPath(d.previous ?? []);

@@ -286,7 +286,7 @@ def ask(session: Session, user_id: int, pairs: list, operation: str, run: Organi
 
 
 def score(session: Session, user_id: int, items: list[ScoredItem], taxonomy, operation: str, *, kind: str = "noul",
-          shortlist: dict | None = None, run: OrganizationRun | None = None, client=None, expected: Estimate | None = None) -> cj.ScoreRun:
+          shortlist: dict | None = None, run: OrganizationRun | None = None, client=None, expected: Estimate | None = None) -> tuple[cj.ScoreRun, Spend]:
     """One scoring round against the taxonomy (constella's `score_items`), paid for the same way."""
     client = client or get_client()
     expected = expected or estimate_score(user_id, items, taxonomy, kind=kind, shortlist=shortlist, client=client)
@@ -295,7 +295,7 @@ def score(session: Session, user_id: int, items: list[ScoredItem], taxonomy, ope
         result = cj.score_items(client, items, taxonomy, shortlist=shortlist, kind=kind, cache=PostgresScoreCache(user_id))
         return result, result.spend
 
-    return pay(session, user_id, operation, client, expected.usd, expected.uncached_usd, call, run)[0]
+    return pay(session, user_id, operation, client, expected.usd, expected.uncached_usd, call, run)
 
 
 def estimate_score(user_id: int, items: list[ScoredItem], taxonomy, *, kind: str = "noul", shortlist: dict | None = None,

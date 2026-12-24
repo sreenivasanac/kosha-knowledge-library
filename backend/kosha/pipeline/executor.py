@@ -667,8 +667,8 @@ def _score(ctx: Ctx, stage: Stage, items: list, tree: taxonomy.Loaded, criteria:
     """Ask about each item's candidates. Returns (constella's ScoreRun, note), or None when it stopped for a confirm token."""
     if kind != "score":
         return _pay(ctx, stage, lambda: jev.estimate_score(ctx.user_id, items, tree.core, kind=kind, shortlist=wanted, client=client),
-                    lambda est: (lambda run: (run, run.spend))(jev.score(
-                        ctx.session, ctx.user_id, items, tree.core, "score_labels", kind=kind, shortlist=wanted, run=ctx.run, client=client, expected=est)))
+                    lambda est: jev.score(ctx.session, ctx.user_id, items, tree.core, "score_labels", kind=kind, shortlist=wanted,
+                                          run=ctx.run, client=client, expected=est))
     # Constella's scoring round asks yes/no or "which one"; a graded fit goes through the same cache and the same request layout.
     named = {c.target_stable_id: Question("score", f'How well does this item fit "{c.path_or_slug}"? Definition: {c.description}',
                                           levels=FIT_LEVELS) for c in criteria}
@@ -701,7 +701,7 @@ def s_score_labels(ctx: Ctx, stage: Stage):
         top = tree.find(opts["scope"].text)
         if top is None:
             raise QueryError(f"No category at {opts['scope'].text}", opts["scope"].pos)
-        within = [s for s in tree.categories if s == str(top.stable_id) or str(top.stable_id) in tree.core.tree.ancestors_of(s)]
+        within = tree.branch(str(top.stable_id))
     targets = opts.get("targets", "categories" if within else "all")
     criteria = tree.core.to_criteria("scorable" if targets == "all" else targets, within if targets != "facets" else None)
     if not criteria:

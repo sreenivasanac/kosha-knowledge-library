@@ -187,7 +187,7 @@ def _taxonomy_op(session, user: User, run_id: int | None, op: dict) -> str:
     elif kind in ("rename", "describe", "move", "set_scorable", "merge", "delete"):
         row, name = category("path"), text_of("path")
         own = str(row.stable_id)
-        touched = {s for s in loaded.categories if s == own or (kind in ("move", "delete", "merge") and own in loaded.core.tree.ancestors_of(s))}
+        touched = set(loaded.branch(own)) if kind in ("move", "delete", "merge") else {own}
         if kind == "merge":
             into = category("into")
             touched.add(str(into.stable_id))

@@ -37,9 +37,10 @@ function CategoryChip({ c, short }: { c: ItemCategory; short?: boolean }) {
 }
 
 const ORDER = { primary: 0, secondary: 1, other: 2 };
+const mainFirst = (item: Item) => [...(item.categories ?? [])].sort((a, b) => ORDER[a.role] - ORDER[b.role]);
 /** An item's categories, then its facet values as plain words, so the two never look alike. */
 export function CategoryRow({ item, compact }: { item: Item; compact?: boolean }) {
-  const categories = [...(item.categories ?? [])].sort((a, b) => ORDER[a.role] - ORDER[b.role]);
+  const categories = mainFirst(item);
   const facets = item.facets ?? [];
   if (compact) return <>{categories.slice(0, 1).map((c) => <CategoryChip key={c.category_id} c={c} short />)}</>;
   if (!categories.length && !facets.length) return null;
@@ -62,7 +63,7 @@ export function CategoryRow({ item, compact }: { item: Item; compact?: boolean }
 }
 
 /** Pin, rule out, or take a ruling back. */
-export function useDecision(item: Item) {
+function useDecision(item: Item) {
   return useMutation({
     mutationFn: (d: { decision: 'pinned' | 'rejected' | 'rejected_subtree' | 'clear'; path: string[]; role?: string; id?: number; done: string }) =>
       d.decision === 'clear' ? api(`/api/items/${item.id}/decisions/${d.id}`, { method: 'DELETE' }) : api(`/api/items/${item.id}/decisions`, { method: 'POST', body: { decision: d.decision, path: d.path, role: d.role } }),
@@ -125,14 +126,13 @@ export function FilingEditor({ item }: { item: Item }) {
   const pins = new Map((item.human_decisions ?? []).filter((d) => d.decision === 'pinned' && d.kind === 'category').map((d) => [d.path.join('/'), d.id]));
   // Everything else you said about this post: what it is not, and "leave it uncategorized".
   const rulings = (item.human_decisions ?? []).filter((d) => d.decision !== 'pinned' || d.kind === 'state');
-  const facetName = (slug: string) => taxonomy?.facets.find((f) => f.slug === slug);
   const say = (d: HumanDecision) => {
     if (d.kind === 'state') return d.path[0] === 'skipped' ? 'Left out of organizing' : 'Stays uncategorized';
     if (d.kind === 'category') return `Not in ${showPath(d.path)}${d.decision === 'rejected_subtree' ? ' or anything under it' : ''}`;
-    const facet = facetName(d.path[0]);
+    const facet = taxonomy?.facets.find((f) => f.slug === d.path[0]);
     return `Not ${facet?.name ?? d.path[0]}: ${facet?.values.find((v) => v.slug === d.path[1])?.name ?? d.path[1]}`;
   };
-  const categories = [...(item.categories ?? [])].sort((a, b) => ORDER[a.role] - ORDER[b.role]);
+  const categories = mainFirst(item);
   return (
     <div className="space-y-3">
       {categories.length === 0 && <p className="text-sm text-ink-2">{item.eval_state?.disposition === 'unscored' ? 'Not scored yet.' : 'Uncategorized.'}</p>}

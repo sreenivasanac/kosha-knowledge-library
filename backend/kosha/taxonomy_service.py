@@ -26,7 +26,7 @@ from functools import cached_property
 from types import SimpleNamespace
 
 from constella import core
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -132,6 +132,10 @@ class Loaded:
 
     def path(self, stable_id: str) -> str:
         return PATH_SEP.join(self.names(stable_id))
+
+    def branch(self, stable_id: str) -> list[str]:
+        """The category and everything inside it, parents first."""
+        return [s for s in self.categories if s == stable_id or stable_id in self.core.tree.ancestors_of(s)]
 
     def find(self, path: str | Iterable[str]) -> Category | None:
         """The category at this full path from the root; names compare without case."""
@@ -646,7 +650,8 @@ def restore(session: Session, batch: UndoBatch) -> None:
             into = load(session, shown)
             reconcile(session, into, ids, _labels_without_ruling(session, into, ids, filing, undone) if shown.id in filing["run_ids"] else None)
         return
-    run_ids = [r.id for r in shown_runs(session, user_id) if r.id in filing["run_ids"]]
+    runs = [r for r in shown_runs(session, user_id) if r.id in filing["run_ids"]]
+    run_ids = [r.id for r in runs]
     for model, key, node in ((ItemCategory, "category_id", Category), (ItemFacet, "facet_value_id", FacetValue)):
         session.execute(delete(model).where(model.run_id == func.any(run_ids), model.item_id == func.any(ids)))
         rows = [r for r in filing[model.__tablename__] if r["item_id"] in ids and r["run_id"] in run_ids]
@@ -657,9 +662,9 @@ def restore(session: Session, batch: UndoBatch) -> None:
         _insert(session, ItemEvalState, [r for r in filing["item_eval_state"] if r["item_id"] in ids and r["run_id"] in run_ids])
     session.flush()
     ruled = {d.item_id for d in _decisions(session, user_id, ids)}
-    for run_id in run_ids:
-        pinned_then = {r["item_id"] for r in (*filing["item_categories"], *filing["item_facets"]) if r["run_id"] == run_id and r["source"] == HUMAN}
-        reconcile(session, load(session, session.get(OrganizationRun, run_id)), sorted((ruled | pinned_then) & set(ids)))
+    for shown in runs:
+        pinned_then = {r["item_id"] for r in (*filing["item_categories"], *filing["item_facets"]) if r["run_id"] == shown.id and r["source"] == HUMAN}
+        reconcile(session, load(session, shown), sorted((ruled | pinned_then) & set(ids)))
 
 
 def _labels_without_ruling(session: Session, loaded: Loaded, ids: list[int], filing: dict, undone: list[dict]) -> dict[int, core.Assignment]:
@@ -864,7 +869,7 @@ def delete_category(session: Session, run: OrganizationRun, category_id: int, re
     loaded = load(session, run)
     row = _category(loaded, category_id)
     tree, source = loaded.core.tree, str(row.stable_id)
-    doomed = [s for s in tree.by_id if s == source or source in tree.ancestors_of(s)]
+    doomed = loaded.branch(source)
     if redirect_stable_id is not None and (redirect_stable_id not in tree.by_id or redirect_stable_id in doomed):
         raise TaxonomyError("Its posts can only go to a category that stays")
     pinned = pinned_to(session, loaded, doomed)
@@ -935,7 +940,7 @@ def save_value(session: Session, run: OrganizationRun, facet_id: int, given: dic
 
 def _save_values(session: Session, loaded: Loaded, facet: Facet, wanted: list[dict], origin: str, status: str) -> None:
     current = {v.id: v for v in loaded.values.values() if v.facet_id == facet.id}
-    names, kept, slugs = set(), {}, {}
+    names, kept, slugs = set(), [], {}
     for given in wanted:
         name, description = _checked("facet value", given.get("name"), given.get("description"))
         if name.casefold() in names:
@@ -943,12 +948,12 @@ def _save_values(session: Session, loaded: Loaded, facet: Facet, wanted: list[di
         names.add(name.casefold())
         if given.get("id") is not None and given["id"] not in current:
             raise TaxonomyError("No such facet value", 404)
-        kept[len(kept)] = (given, name, description)
-    ids = {given["id"] for given, _, _ in kept.values() if given.get("id") is not None}
+        kept.append((given, name, description))
+    ids = {given["id"] for given, _, _ in kept if given.get("id") is not None}
     delete_values(session, loaded.run, [i for i in current if i not in ids])
     current = {v.id: v for v in session.scalars(select(FacetValue).where(FacetValue.facet_id == facet.id))}
     # A kept value keeps its slug (saved searches name it) unless it was renamed.
-    for given, name, _ in kept.values():
+    for given, name, _ in kept:
         old = current.get(given.get("id"))
         if old is not None and old.name == name:
             slugs[old.id] = old.slug
@@ -957,7 +962,7 @@ def _save_values(session: Session, loaded: Loaded, facet: Facet, wanted: list[di
             old.slug = f"~{old.id}"
     session.flush()
     taken = set(slugs.values())
-    for sort, (given, name, description) in kept.items():
+    for sort, (given, name, description) in enumerate(kept):
         row = current.get(given.get("id"))
         if row is None:
             row = FacetValue(user_id=facet.user_id, run_id=facet.run_id, facet_id=facet.id, stable_id=uuid.uuid4(), origin=origin, status=status)
@@ -1022,9 +1027,3 @@ def fork(session: Session, source: OrganizationRun, target: OrganizationRun) -> 
     if retired := (source.params or {}).get("retired"):
         target.params = {**(target.params or {}), "retired": retired}
     session.flush()
-
-
-def approve_subtree(session: Session, loaded: Loaded, stable_id: str, status: str) -> None:
-    """Set the status of a category and everything inside it."""
-    session.execute(update(Category).where(Category.run_id == loaded.run.id, Category.path.op("<@")(loaded.categories[stable_id].path))
-                    .values(status=status).execution_options(synchronize_session=False))
