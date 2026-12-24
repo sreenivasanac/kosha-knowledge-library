@@ -731,7 +731,7 @@ def test_undo_changes_nothing_its_write_did_not_touch(client, session, user, ite
         """What each post is filed under in each run, and what the owner ruled about it."""
         shown = {run: client.get("/api/items", params={"run_id": run, "page_size": 100}).json()["items"] for run in (library, trial)}
         return {(run, i["id"]): [(c["path"], c["role"], c["source"]) for c in i["categories"]] for run, rows in shown.items() for i in rows} | {
-            ("rulings", i["id"]): sorted((d["decision"], d["path"]) for d in i["human_decisions"]) for i in shown[library]}
+            ("rulings", i["id"]): sorted((d["decision"], d["path"], d["role"] or "") for d in i["human_decisions"]) for i in shown[library]}
 
     def write(step) -> tuple[int | None, set]:
         """Do it; its undo batch, and all it may touch."""
@@ -761,13 +761,15 @@ def test_undo_changes_nothing_its_write_did_not_touch(client, session, user, ite
     for step in [("agent", {0, 1, 2, 3}, "X", True), *earlier]:  # the trial has something to review
         write(step)
     batch, touched = write(first)
+    after_first = filing()
     for step in later:
         write(step)
     if batch is None:
         return
     before = filing()
+    rulings_changed = any(before[k] != after_first[k] for k in touched if k[0] == "rulings")
     answer = client.post(f"/api/undo/{batch}")
-    assert answer.status_code in (204, 409), answer.text  # refused once the owner ruled on the same posts again
+    assert answer.status_code == (409 if rulings_changed else 204), answer.text
     after = filing()
     assert {k: v for k, v in after.items() if k not in touched} == {k: v for k, v in before.items() if k not in touched}
     assert answer.status_code == 204 or after == before
