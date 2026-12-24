@@ -8,7 +8,7 @@ What a demo allows and refuses is listed in `backend/README.md` ("Demo mode"); t
 
 ## 1. Build the bundle (on your own instance)
 
-Choose the tags whose items may be public. Only saved, unarchived items that carry a tag at or beneath one of them
+Choose the categories whose items may be public. Only saved, unarchived items filed in one of them, or beneath it,
 are exported, newest first, up to `--limit`.
 
 ```sh
@@ -21,11 +21,11 @@ robot arm inverse kinematics
 EOF
 
 uv run kosha demo-export --from-user you@example.com \
-  --tags "AI/RAG,Robotics" --limit 300 \
+  --categories "AI/RAG,Robotics" --limit 300 \
   --out ~/kosha-demo-bundle --queries /tmp/demo-queries.txt
 ```
 
-The command prints a summary (also saved as `SUMMARY.txt` in the bundle): totals, items per tag and items per author.
+The command prints a summary (also saved as `SUMMARY.txt` in the bundle): totals, items per category and items per author.
 **Read it before you publish anything.** Open `bundle.json` if you want to check single items.
 
 | In the bundle | Not in the bundle |
@@ -34,13 +34,15 @@ The command prints a summary (also saved as `SUMMARY.txt` in the bundle): totals
 | The posts they quote or answer (context items) | Raw captured payloads, captures |
 | Their media rows, and the stored media files (`media/`) | Jev answers, spend, settings, API keys, tokens |
 | Their links and embeddings | Lists, saved views, result sets, search history |
-| The tags inside the chosen subtrees, with the parents that lead to them | Every other tag, and tags that are not approved |
+| The categories inside the chosen subtrees, with the parents that lead to them | Every other category, those that are not approved, and your facets, rulings and questions |
 | The vectors of the suggested searches (`--queries`) | Source folders |
 
 - `--queries` calls Voyage once for all lines (a fraction of a cent, recorded in your spend). Without it, or without
   a Voyage key, the bundle has no query vectors and the demo searches by keyword only.
 - A quoted post that is itself one of your saved items but is not in the selection is left out; the item that quotes
   it shows the quote as missing.
+- So that visitors can try everything, the bundle also gets things made up for the demo: two facets, some posts left
+  uncategorized, one trial run and three questions.
 - Exporting changes nothing in your library and publishes nothing. The bundle is a folder; you copy it yourself.
 
 ## 2. Set up the demo instance
@@ -117,6 +119,18 @@ journalctl -u kosha-demo-reset.service -n 20     # what the last run printed
 
 To publish a new selection, export again, copy the bundle over the old one and run `kosha demo-reset` once.
 
+### A bundle from before categories
+
+A bundle made when Kosha had tags is version 1, and the current server refuses it. Convert it once, into a new folder,
+before you deploy the new version to the demo:
+
+```sh
+uv run kosha demo-convert ~/kosha-demo-bundle ~/kosha-demo-bundle-v2
+```
+
+It calls no model and costs nothing. Copy the new folder over the old one, then run `kosha migrate` and
+`kosha demo-reset`.
+
 ## 4. Limits to know
 
 - **Write limit.** The server allows 60 changing requests a minute per client address (`DEMO_WRITES_PER_MINUTE`),
@@ -137,8 +151,8 @@ To publish a new selection, export again, copy the bundle over the old one and r
 - **Search by meaning** works for the suggested searches only (matched without regard to case). Any other text is
   answered by keyword search, and the response says so (`notice: "demo_keyword_only"`). "More like this"
   (`similar:<id>`) and `groups` use the stored item embeddings and work for every item.
-- **Everyone shares one account**, so visitors see each other's tags, notes and lists until the next reset. Do not
-  put anything in the demo that should not be public, and expect visitors to write anything into notes and tag names.
+- **Everyone shares one account**, so visitors see each other's categories, notes and lists until the next reset. Do not
+  put anything in the demo that should not be public, and expect visitors to write anything into notes and category names.
 - **Media files** are copied into `demo/` inside the demo's media storage. Visitors cannot delete items, so the
   files are never removed; a reset copies them again over the same names.
 - A demo has no admin account. To change instance settings, change the `.env` and restart.

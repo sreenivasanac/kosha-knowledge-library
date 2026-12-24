@@ -33,6 +33,7 @@ Read from the repo-root `.env` (never committed, never logged).
 | `KOSHA_API_TOKEN` | Bearer token for the extension and MCP, registered for the admin by `kosha create-admin` |
 | `KOSHA_MEDIA_DIR` | Where media is stored with the `local` storage backend. Default `../data/media` |
 | `KOSHA_STORAGE_BACKEND`, `KOSHA_S3_*` | Optional: media in an S3-compatible bucket; see "Media storage" |
+| `KOSHA_TRACE_DIR` | Where the step-by-step record of each trial run is written. Default `../data/traces` |
 | `DEEPINFRA_API_KEY` | Optional: speech to text with Whisper large-v3-turbo on DeepInfra instead of OpenAI; see "Ask, media text and account" |
 | `KOSHA_COOKIE_SECURE` | Default `true` (cookie sent over HTTPS only). Set `false` for plain-http local use. |
 | `KOSHA_DEV` | `true` serves `/api/docs` and `/api/openapi.json` without signing in. Default `false`. |
@@ -68,7 +69,8 @@ settings are constants in `kosha/config.py`.
 | `kosha storage-test` | Write, read, range-read and delete one small object on the active media storage. |
 | `kosha storage-migrate --to local\|s3` | Copy every media file to the other storage backend, check the sizes, then make it the active one. The old copy stays. |
 | `kosha import <file> [--user email] [--dry-run]` | Import a bookmarks file (browser, Pocket or Raindrop HTML; CSV with a `url` column). `--dry-run` only counts. |
-| `kosha demo-export --from-user <email> --tags "<paths>" [--exclude-tags "<paths>"] [--source x]... [--spread] [--limit 300] --out <dir> [--queries <file>]` | Write a demo seed bundle from one library and print what is in it (`../docs/DEMO.md`). `--exclude-tags` leaves out any item carrying one of those tags (or a tag beneath) in any role; `--spread` takes items from the `--tags` in turn. Archived items and items without text never leave. |
+| `kosha demo-export --from-user <email> --categories "<paths>" [--exclude-categories "<paths>"] [--source x]... [--spread] [--limit 300] --out <dir> [--queries <file>]` | Write a demo seed bundle from one library and print what is in it (`../docs/DEMO.md`). `--exclude-categories` leaves out any item filed in or beneath one of those, in any role; `--spread` takes items from the `--categories` in turn. Archived items and items without text never leave. |
+| `kosha demo-convert <dir> <new dir>` | Turn a bundle from before categories (version 1) into the current version. Free. |
 | `kosha demo-load <dir>`, `kosha demo-reset <dir>` | Load a bundle into an empty demo database; empty a demo's database and load it again. Both refuse unless `KOSHA_DEMO=true`. |
 
 `ingest-dir`, `media-fetch`, `summarize`, `embed` and `sync-x` work on one account: the admin, or `--user <email>`.
@@ -85,7 +87,7 @@ thread (`kosha/sync/scheduler.py`); it calls X only when the setting is on.
 | `kosha/parsers/` | X GraphQL (`x_graphql.py`), official X API (`x_api.py`), LinkedIn. All return one shape (`common.py`). |
 | `kosha/ingest.py` | Store the envelope, parse, merge ("richer payload wins field by field") |
 | `kosha/items_query.py` | The basic list filters as SQL conditions, the stable order, and paging |
-| `kosha/api/` | REST routes: captures, items, tags, sidebar/stats/settings, search, lists, removals, pipeline, Ask and media text (`ai.py`), tokens/spend/sync (`account.py`) |
+| `kosha/api/` | REST routes: captures, items, categories, facets, rulings and runs (`taxonomy.py`), the owner's questions (`intent.py`), sidebar/stats/settings, search, lists, removals, pipeline, Ask and media text (`ai.py`), tokens/spend/sync (`account.py`) |
 | `kosha/auth.py` | Accounts: setup, sign-up, session-cookie login, bearer tokens, password change and reset links |
 | `kosha/api/admin.py` | Admin routes: users, invites, reset links, instance settings, API keys |
 | `kosha/keys.py` | The one accessor for API keys (`get_key`): saved by an admin (encrypted) or from the environment |
@@ -105,15 +107,18 @@ thread (`kosha/sync/scheduler.py`); it calls X only when the setting is on.
 | `kosha/media_text_eval.py` | `uv run python -m kosha.media_text_eval --n 20`: the two speech-to-text providers on the same library clips (agreement, cost, latency) |
 | `kosha/ask.py` | Ask: the tool-use loop over read-only pipelines, its system prompt and limits |
 | `kosha/media_text.py` | Transcripts and image descriptions: estimate, queue, worker, refresh of summary and search columns |
-| `kosha/pipeline/` | The pipeline `query` engine: `parser.py` (stages, positions), `executor.py` (every stage, the response cap, the grammar text), `writes.py` (preview and confirm tokens, tag/role/state/list writes, undo snapshots) |
+| `kosha/pipeline/` | The pipeline `query` engine: `parser.py` (stages, positions), `executor.py` (every stage, the response cap, the grammar text), `writes.py` (state, list and note writes) |
 | `kosha/jev.py` | Jev through `constella.providers`: the text an item's question reads, the answer cache, estimates, budgets, ledger rows |
-| `kosha/runs.py` | Label runs: a trial tag namespace per experiment, coverage and spend, compare, promote |
+| `kosha/taxonomy_service.py` | The one place that writes categories, facets, what is filed where and the owner's rulings |
+| `kosha/runs.py` | Organization runs: trials, coverage and spend, review, compare, promote, rollback |
+| `kosha/trace_store.py` | The step-by-step record of a trial (`KOSHA_TRACE_DIR`), served as a page |
+| `kosha/enrich.py` | Link previews and translation of newly captured items, in the background |
 | `kosha/add_item.py` | Add a URL or a text as an item (source `web`), with a guarded page fetch |
-| `kosha/mcp_server.py` | The MCP server: six tools at `/mcp` |
+| `kosha/mcp_server.py` | The MCP server: seven tools at `/mcp` |
 
 ## Accounts
 
-Each user has their own library, tags, lists, views, tokens, settings and spend; nothing is shared between users.
+Each user has their own library, categories, lists, views, tokens, settings and spend; nothing is shared between users.
 Email and password only. There is no mail server: a forgotten password is reset through a link an admin makes.
 
 | Route | What it does |
@@ -161,14 +166,14 @@ Every `/api/admin/*` route needs an admin's session cookie. A bearer token gets 
 
 `KOSHA_DEMO=true` (with `KOSHA_DEMO_EMAIL`, `KOSHA_DEMO_PASSWORD`) turns an instance into a public demo: a
 **separate** instance with its own database, loaded from a seed bundle and reset every night (`../docs/DEMO.md`).
-`public-config.demo` publishes the credentials. Visitors can tag, star, read, archive, write notes, make lists and
+`public-config.demo` publishes the credentials. Visitors can file, star, read, archive, write notes, make lists and
 views, remap keys, run keyword search and free pipelines. The server refuses the rest with
 403 `{"detail": {"message": "Not available in the demo", "code": "demo"}}`:
 
 - setup, sign-up, password change and reset, everything under `/api/admin`
 - creating and deleting API tokens, bearer-token auth and `/mcp`
 - captures, imports, adding items, media-text start, Ask, the Jev check, sync, removals, permanent delete
-- the pipeline stages `jev`, `score_labels` and `rerank`, and `rerank=voyage|jev` on a search
+- the pipeline stages `jev`, `score_labels`, `rerank` and `enrich`, `groups … viz`, and `rerank=voyage|jev` on a search
 - any other changing request that is not on the allow-list in `kosha/demo.py` (a new route is closed in the demo
   until it is added there)
 
@@ -243,17 +248,17 @@ real library are in `../docs/experiments/pipeline_smoke_2026-11-21.md`.
 
 | Route | What it does |
 |---|---|
-| `POST /api/query` `{q, confirm?, run?}` | Run a pipeline, e.g. `where from:a,b \| grep ~retriev \| semantic "..." \| head 200 \| jev "...?" >= 0.8 \| tag "AI/RAG"`. Answers `{text, n, stages: [{stage, in, out, usd, ms, note}], rows, spent_usd, set, confirm, batch_id}`. A write over 25 items answers with a preview and `confirm`; send the same `q` again with it. Errors are 422 `{detail: {message, position}}`. |
+| `POST /api/query` `{q, confirm?, run?}` | Run a pipeline, e.g. `where from:a,b \| grep ~retriev \| semantic "..." \| head 200 \| jev "...?" >= 0.8 \| label "AI/RAG"`. Answers `{text, n, stages: [{stage, in, out, usd, ms, note}], rows, spent_usd, set, confirm, batch_id}`. A write over 25 items answers with a preview and `confirm`; send the same `q` again with it. Errors are 422 `{detail: {message, position}}`. |
 | `POST /api/jev/check` `{q, mode, question, threshold, dry_run}` | `dry_run`: `{estimate_usd, n, cached}`, nothing spent. Otherwise `{snapshot_id, kept, n, spent_usd, cached, set}`; page through the kept items with `GET /api/items?q=…&snapshot_id=…` (each row's `score` is Jev's p). 402 when a budget would be passed. |
-| `POST /api/undo/{batch_id}` | Also reverses a pipeline write (tags, roles, state, list). |
-| `/mcp` | MCP over streamable HTTP, bearer token. Tools: `query`, `tags`, `edit_item`, `add_item`, `jobs`, `runs`. An agent cannot approve or reject tags; its changes to the owner's tags need a confirm token; every `tags` and `edit_item` change is an undo batch (`../docs/MCP.md`). |
+| `POST /api/undo/{batch_id}` | Also reverses a pipeline write (categories, facets, state, list). |
+| `/mcp` | MCP over streamable HTTP, bearer token. Tools: `query`, `taxonomy`, `intent`, `edit_item`, `add_item`, `jobs`, `runs`. An agent cannot approve or reject; its changes to the owner's categories need a confirm token; every `query` write and `edit_item` change is an undo batch (`../docs/MCP.md`). |
 
 - Jev reads the first 2,000 characters of an item's text, never the summary, and every call uses one request layout
   (many items per request); both follow Constella's measurements, quoted at the top of `kosha/jev.py`.
 - Answers are cached in `jev_questions` / `jev_answers` by (question, item, text); a repeat costs nothing. Every call
   is a `spend_ledger` row with what it would have cost uncached.
-- Budgets are the user settings `jev_run_budget_usd` (one call, inside a label run as well, and a run's total when it
-  was started without a budget; default $0.50), `jev_run_max_budget_usd` (the most any label run may spend, whatever
+- Budgets are the user settings `jev_run_budget_usd` (one call, inside a trial run as well, and a run's total when it
+  was started without a budget; default $0.50), `jev_run_max_budget_usd` (the most any trial run may spend, whatever
   budget the agent asked for; default $2) and `jev_monthly_budget_usd` (default $5).
 - Check and spend are one step: under a per-user Postgres advisory lock the estimate is checked and written to
   `spend_ledger` as a provisional row (`meta.provisional`), then corrected to the real cost after the call, or removed
@@ -261,12 +266,39 @@ real library are in `../docs/experiments/pipeline_smoke_2026-11-21.md`.
   $0.05 for a chat completion (`COMPLETION_RESERVE_USD`) and the per-minute price for a transcription.
 - A `jev` or `score_labels` stage on a server without a Fastino key answers 503 `{detail: {message, position}}`.
 - `q` is at most 4,000 characters. The Jev spend token is bound to the pipeline, the number of new questions and the
-  estimate; the promote token to the exact tags and (item, tag) pairs; `save view` onto an existing name with another
+  estimate; the promote token to the active run, the trial, its categories and facets, what is filed in it and the owner's rulings; `save view` onto an existing name with another
   filter answers with a preview and a confirm token.
-- A label run writes to its own tag namespace (`run-<id>`). The app's lists, counts and `is:untagged` read `main`
-  only, so a run never shows up there until it is promoted.
 - Constella (`constella @ git+https://github.com/sreenivasanac/constella@library-v2`) supplies the Jev client,
   `group`, `shortlist`, `assign` and `tree_hints`.
+
+## Categories, facets and runs
+
+Everything is filed inside a **run** (`organization_runs`). `user_active_runs` says which run is the library; the others
+are trials or earlier libraries. A trial starts as a copy of the active run's categories and facets, with the same
+`stable_id` for each, so the two can be compared.
+
+| Route | What it does |
+|---|---|
+| `GET /api/taxonomy?run_id=` | Categories as a tree and facets with their values, each with its number of items |
+| `POST /api/taxonomy/categories`, `PATCH/DELETE /api/taxonomy/categories/{id}`, `POST …/{id}/move`, `POST …/{id}/merge` | Change the tree. A delete can send the items to another category (`redirect_stable_id`). |
+| `POST /api/taxonomy/facets`, `PATCH/DELETE /api/taxonomy/facets/{id}`, `POST …/{id}/values`, `PATCH/DELETE …/{id}/values/{value_id}` | Change the facets |
+| `POST /api/items/{id}/decisions`, `DELETE /api/items/{id}/decisions/{decision_id}` | One ruling of the owner about one item: pin it to a category or facet value, or rule one out; take a ruling back |
+| `POST /api/items/filing` | The category picker: pin many items at once, as one undo batch |
+| `GET /api/runs`, `GET /api/runs/{id}`, `GET /api/runs/{id}/trace` | The active run, the one before and the open trials; one run's numbers; its trace page |
+| `POST /api/runs/{id}/review` | Approve or reject one category of a trial, with the items to leave out and where each of those goes (`previous` or `uncategorized`) |
+| `POST /api/runs/{id}/promote`, `POST /api/runs/rollback` `{confirm?}` | Without `confirm`: what would change, and a token. With it: switch. |
+| `GET /api/intent/questions?status=`, `POST /api/intent/questions/{id}/answer`, `…/skip`, `…/reopen` | The questions an agent asked the owner |
+
+- Rulings are rows in `human_decisions` and belong to the account, not to a run. They are applied again to every run that
+  becomes active, so promoting or rolling back loses nothing that was filed by hand.
+- An item has at most `max_categories` categories (default 2) and one value of a single-choice facet.
+- An item is placed, facet only, unplaced, unscored or skipped. That is worked out from where it is filed and from
+  `item_eval_state` (what was scored, what came close), and never stored. "Uncategorized" in the app means unplaced or unscored.
+- Category, facet and item rows carry `(user_id, run_id)` in their foreign keys, so the database refuses a link across
+  accounts or runs.
+- Merging or deleting a category keeps the rulings about it as they were written; the run records where the category went.
+- Migration `0006` creates these tables empty and drops the old tag tables. It copies no tags, and it has no downgrade:
+  **back up the database before you run it.**
 
 ## Ask, media text and account
 
@@ -336,7 +368,7 @@ The environment gives the starting values; what an admin saves (the `storage` ro
 
 | Import format | Read as |
 |---|---|
-| `netscape` | The bookmarks HTML of browsers, Raindrop and Pocket. Folders become collections (`Reading/Papers` for a nested one), `TAGS="a,b/c"` become tags (`b/c` is tag `c` under `b`), `ADD_DATE` the save time, `<DD>` the body. |
+| `netscape` | The bookmarks HTML of browsers, Raindrop and Pocket. Folders become collections (`Reading/Papers` for a nested one), `TAGS="a,b/c"` become categories (`b/c` is `c` under `b`; an item is filed in its first two), `ADD_DATE` the save time, `<DD>` the body. |
 | `raindrop_csv` | Columns `url, folder, title, note, tags, created`, and `excerpt` (body), `cover` (a photo), `favorite` (star) |
 | `csv` | Any CSV with a `url` column; the same optional columns, header names in any case |
 
@@ -347,8 +379,8 @@ The environment gives the starting values; what an admin saves (the `storage` ro
   and items that were deleted for good, are skipped.
 - Items go through `upsert_result`, so the search columns and rule-built summary are written. **No URL is fetched.**
 - Export: `csv` has Raindrop's columns (`id, title, note, excerpt, url, folder, tags, created, cover, highlights, favorite`);
-  `html` is a Netscape file with one `<H3>` per folder and full tag paths in `TAGS`; `json` is `{"items": [...]}` with every
-  field of the item detail (tags, media with extracts, links, collections), without raw payloads or embeddings.
+  `html` is a Netscape file with one `<H3>` per folder and full category paths in `TAGS`; `json` is `{"items": [...]}` with every
+  field of the item detail (categories, facets, media with extracts, links, collections), without raw payloads or embeddings.
 
 ## Captures
 

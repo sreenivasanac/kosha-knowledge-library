@@ -1,6 +1,6 @@
 # Kosha
 
-Kosha is a self-hosted library for the things you save: X bookmarks and LinkedIn saved posts today, any web page through its API. It keeps a copy of each item on your own server, lets you organise them in a tag tree, and searches them by keyword and by meaning. An MCP server gives an agent the same search, tagging and question-answering tools that the web app uses.
+Kosha is a self-hosted library for the things you save: X bookmarks and LinkedIn saved posts today, any web page through its API. It keeps a copy of each item on your own server, files them in a tree of categories, and searches them by keyword and by meaning. An MCP server gives an agent the same search, filing and question-answering tools that the web app uses.
 
 ![The landing page: the headline, and a search box that works on a sample library](docs/screenshots/landing.png)
 
@@ -11,9 +11,10 @@ Each person on a server has their own library. It is under construction: it work
 | | |
 |---|---|
 | ![The library as a list](docs/screenshots/list.png) The library, list view | ![The library as a grid](docs/screenshots/grid.png) Grid view |
-| ![A search with qualifier chips](docs/screenshots/search-chips.png) Search with qualifiers, compact rows | ![The reader drawer](docs/screenshots/reader-drawer.png) Reader drawer |
-| ![Ask](docs/screenshots/ask.png) Ask: an answer with the items it cites | ![Proposed tags review](docs/screenshots/proposed-review.png) Reviewing proposed tags |
-| ![Command palette](docs/screenshots/command-palette.png) Command palette | ![Tag picker](docs/screenshots/tag-picker.png) Tag picker |
+| ![A search with qualifier chips](docs/screenshots/search-chips.png) Search with qualifiers | ![The reader drawer](docs/screenshots/reader-drawer.png) Reader drawer |
+| ![Ask](docs/screenshots/ask.png) Ask: an answer with the items it cites | ![Reviewing a trial](docs/screenshots/proposed-review.png) Reviewing what an agent wants to move |
+| ![Command palette](docs/screenshots/command-palette.png) Command palette | ![Category picker](docs/screenshots/category-picker.png) Filing a post: categories and facets |
+| ![Organize](docs/screenshots/organize.png) Organize: the agent's questions, one at a time | ![Uncategorized](docs/screenshots/uncategorized.png) Uncategorized, with the nearest categories |
 | ![The setup guide](docs/screenshots/onboarding.png) Setup guide | ![Admin settings](docs/screenshots/admin-users.png) Admin: users, sign-up, API keys |
 
 ## Features
@@ -22,18 +23,21 @@ Each person on a server has their own library. It is under construction: it work
 - **Import and export.** Import a browser bookmarks file, a Raindrop export or any CSV with a `url` column. Export everything, or any search, as CSV, bookmarks HTML or JSON.
 - **Stored media.** Photos and video previews are kept on the server's disk or in an S3-compatible bucket. Storing whole videos is optional.
 - **Accounts.** The first person creates the admin account. Others join by invite, or freely if the admin opens sign-up.
-- **Search.** One search bar with qualifiers (`from:`, `#tag`, `type:video`, `saved:2026-03..`, `likes:>100`, `is:untagged` and more), in three modes: keyword, semantic, and both fused.
-- **Tags.** A tag tree with primary and secondary tags per item. Tags an agent proposes stay "proposed" until you approve or reject them, one by one or a whole subtree at once.
+- **Search.** One search bar with qualifiers (`from:`, `category:`, `facet:`, `type:video`, `saved:2026-03..`, `likes:>100`, `state:uncategorized` and more), in three modes: keyword, semantic, and both fused.
+- **Categories and facets.** A tree of categories says what a post is about: one main category and one more at most. Facets, such as Format, cut across the tree and filter it from the sidebar. What you file by hand stays where you put it, whatever an agent does later.
+- **Trials.** An agent reorganises a copy of your library. You go through it category by category, untick the posts you disagree with and say where they go, then switch to it. You can switch back.
+- **Organize.** When an agent needs your judgment it leaves a question. You answer one at a time with an option, a note or both.
+- **Uncategorized.** Posts that fit nowhere yet, each with its three nearest categories to file it with one click.
 - **Lists and saved views.** Hand-ordered lists of items, and searches saved by name.
 - **Ask.** A question in plain language, answered from the library with the cited items shown as cards. It shows the searches it ran, the time and the cost.
 - **Pipelines.** A small query language (`where … | hybrid "…" | jev "…" | count by author`) for filtering, ranking, judging with a yes/no classifier, counting and bulk writes. Writes over 25 items return a preview first, and every write can be undone.
-- **Media text.** A short summary of what each photo and video is about, and a transcript of what is said, so search and tagging can use what is shown and spoken. The count, the minutes and the cost are shown before anything runs.
+- **Media text.** A short summary of what each photo and video is about, and a transcript of what is said, so search and filing can use what is shown and spoken. The count, the minutes and the cost are shown before anything runs.
 - **Link previews.** A link that came without a title gets its title, description and image from the page's own head. No model is involved.
 - **Translation.** A post in another language gets an English version, shown by default with the original one click away. In Settings you choose the languages you read in the original.
 - **Keyboard.** Every action has a key, and the keys can be remapped. `?` lists them.
 - **Archive and removal.** Archiving an item marks it for removal; the extension can then remove it at the source.
 - **Spending caps.** Every paid call is recorded. There is a monthly cap for the X API, for the classifier and for LLM calls.
-- **MCP server.** Six tools (`query`, `tags`, `edit_item`, `add_item`, `jobs`, `runs`) at `/mcp`.
+- **MCP server.** Seven tools (`query`, `taxonomy`, `intent`, `edit_item`, `add_item`, `jobs`, `runs`) at `/mcp`.
 
 ## Architecture
 
@@ -56,7 +60,7 @@ MCP client ───────── /mcp ───────▶ │        
 - **The first account.** On a new server the first person to open the web app gets a setup screen and creates the admin account there. To skip that screen, set `KOSHA_ADMIN_EMAIL` and `KOSHA_ADMIN_PASSWORD` in `.env`: that admin is then created (or updated) from them. Set them when others can reach the address before you do.
 - **Sign-up modes.** The admin chooses one in Settings → Admin → Instance: *closed* (only an admin creates accounts; the default), *by invite link*, or *open* (anyone who reaches the server can sign up).
 - **Invites.** An invite link lets one person create their own account. It works once and expires after 7 days by default. Creating one while sign-up is closed switches it to "by invite"; revoking invites does not switch it back.
-- **Admin.** An admin creates, disables and deletes accounts, makes password-reset links (there is no email), sets the API keys for everyone, and chooses where media is stored. Each person's items, tags, lists, settings and API tokens are their own.
+- **Admin.** An admin creates, disables and deletes accounts, makes password-reset links (there is no email), sets the API keys for everyone, and chooses where media is stored. Each person's items, categories, lists, settings and API tokens are their own.
 
 ## Setup guide
 

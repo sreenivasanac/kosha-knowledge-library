@@ -75,6 +75,17 @@ These five are the scale. A size written as a one-off value (`text-[0.933rem]`) 
 - Every icon-only button has a tooltip with its key. Every control has the same focus ring: 2 px `primary`, 2 px offset.
 - Loading is a skeleton of the same box as the content. Empty, error and offline states are designed, and say what to do next.
 
+## Categories, facets and review
+
+- **Category tree** (`Categories.tsx`): one tree component for the sidebar, the picker and the Categories page. A dot in the category's colour, the name, the count at the right.
+- **Facet filters** are chips in the sidebar under the tree, one group per facet, each group with its own Clear. Values of one facet widen the result; a second facet narrows it.
+- **Uncategorized** rows carry up to three nearest categories as buttons. One click files the post and offers Undo.
+- **A ruling** of the owner (pinned here, ruled out there) shows in the reader under "Your rulings" with "Take back". Nothing an agent did looks like a ruling.
+- **Organize** asks one question at a time: "Question 2 of 6" with a segment bar, option cards with a description, a note field that is always there, Skip, and previous and next. The number keys pick an option, `j` and `k` move, Cmd+Enter sends. No Markdown editor.
+- **Proposed** shows a trial by category. Everything is ticked; unticking a post opens "Goes to" on that row (its previous category or Uncategorized), and one control sets it for all unticked posts. The approve button counts them ("Approve 18 of 20"); the one filled button is "Promote run".
+- Screens are laid out by container width in rem. Only the shell uses the window's width, in em; its sidebar shows from 60em.
+- Fields are 16 px on a phone, or iOS zooms the page when one gets the focus.
+
 ## Motion
 
 - Nothing that is used many times a day animates: moving the focus, opening the reader, paging, anything started from the keyboard.
