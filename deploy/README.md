@@ -63,13 +63,15 @@ sed -e 's/kosha\.pragnyalabs\.com/demo.example.com/g' -e 's/8050/8051/g' -e 's/z
 
 ## 4. Back up and restore
 
-A backup is three files: the database, the stored files, and `.env`. Without the `KOSHA_SECRET_KEY` in `.env`, API keys saved in the app cannot be read again.
+A backup is three files: the database, the stored files, and `.env`. Without the `KOSHA_SECRET_KEY` in `.env`, API keys saved in the app cannot be read again. Stop the app first so nothing is written or deleted between the dump and the file archive:
 
 ```sh
 cd ~/apps/kosha && mkdir -p ~/backups && chmod 700 ~/backups
+docker compose stop app
 docker compose exec -T db pg_dump -U kosha -Fc kosha > ~/backups/kosha_$(date +%F).dump
-docker compose exec -T app tar -C /data -czf - media traces > ~/backups/kosha_files_$(date +%F).tgz
+docker compose run --rm --no-deps -T app tar -C /data -czf - media traces > ~/backups/kosha_files_$(date +%F).tgz
 cp .env ~/backups/kosha_env_$(date +%F)
+docker compose start app
 ```
 
 Copy them to another machine. Media in an S3 bucket is not in the second file; back up the bucket itself.
