@@ -715,6 +715,7 @@ undoable = writes | st.tuples(st.sampled_from(["review", "except"]), st.sets(st.
 # A trial's change and then the library's own, about the same posts, and the other way round.
 @example([], ("review", {0}, "X", True), [("agent", {0}, "Y", False)])
 @example([], ("agent", {0}, "Y", False), [("agent", {0}, "Z", True)])
+@example([("pin", {0}, "X", False)], ("pin", {0}, "Y", False), [("pin", {0}, "Z", False)])
 def test_undo_changes_nothing_its_write_did_not_touch(client, session, user, items, earlier, first, later):
     """Whatever was filed before and after it, in the library or in a trial."""
     if "X" not in tree(client):
@@ -744,7 +745,7 @@ def test_undo_changes_nothing_its_write_did_not_touch(client, session, user, ite
         if what in ("pin", "reject"):  # a ruling holds in every run
             done = client.post(f"/api/items/{ids[0]}/decisions", params={"run_id": run}, json={"path": [name], "decision": "pinned" if what == "pin" else "rejected"})
             if done.status_code != 201:  # only a third pin is refused
-                pinned = [path for decision, path in filing()["rulings", ids[0]] if decision == "pinned"]
+                pinned = [path for decision, path, _ in filing()["rulings", ids[0]] if decision == "pinned"]
                 assert (what, done.status_code, len(pinned)) == ("pin", 409, 2) and [name] not in pinned, done.text
             return done.json().get("undo_batch_id"), {(where, ids[0]) for where in (library, trial, "rulings")}
         inside = [i for i in items if [name] in [path for path, _, _ in filing()[trial, i]]]
