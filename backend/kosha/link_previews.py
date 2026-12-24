@@ -31,7 +31,7 @@ DOMAIN_GAP_S = 1.0  # at least this long between two requests to the same site
 COMMIT_EVERY = 20  # links; a stopped run keeps what it has done
 
 
-def _on(domain: str | None, sites: tuple[str, ...]) -> bool:
+def on_site(domain: str | None, sites: tuple[str, ...]) -> bool:
     return bool(domain) and any(domain == site or domain.endswith("." + site) for site in sites)
 
 
@@ -39,7 +39,7 @@ def preview(url: str, domain: str | None, client: httpx.Client) -> dict:
     """`{title, description, image}` of one page; empty when it cannot be read. Never raises."""
     if url.startswith("http://"):  # old links are often written without the s; plain http is never fetched
         url = "https://" + url[len("http://"):]
-    if _on(domain, YOUTUBE_DOMAINS):
+    if on_site(domain, YOUTUBE_DOMAINS):
         try:
             response = client.get(YOUTUBE_OEMBED + quote(url, safe=""))
             data = response.json() if response.status_code == 200 else {}
@@ -48,7 +48,7 @@ def preview(url: str, domain: str | None, client: httpx.Client) -> dict:
         author = data.get("author_name")
         return {"title": data.get("title"), "description": f"YouTube video by {author}" if author else None,
                 "image": data.get("thumbnail_url")}
-    if _on(domain, ("arxiv.org",)):  # the PDF has no head; the abstract page does
+    if on_site(domain, ("arxiv.org",)):  # the PDF has no head; the abstract page does
         url = url.replace("/pdf/", "/abs/").removesuffix(".pdf")
     return fetch_page_meta(url, client)
 
@@ -62,7 +62,7 @@ def fill(session: Session, user_id: int, item_ids: list[int] | None = None, limi
         or_(ItemLink.title.is_(None), ItemLink.description.is_(None))).order_by(ItemLink.id)
     if item_ids is not None:
         query = query.where(ItemLink.item_id.in_(item_ids))
-    links = [link for link in session.scalars(query) if not _on(link.domain, SKIP_DOMAINS)][:limit]
+    links = [link for link in session.scalars(query) if not on_site(link.domain, SKIP_DOMAINS)][:limit]
     counts = {"tried": 0, "filled": 0, "failed": 0}
     last_request: dict[str | None, float] = {}
     changed: list[int] = []
