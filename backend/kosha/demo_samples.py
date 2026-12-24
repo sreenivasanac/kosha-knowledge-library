@@ -10,6 +10,8 @@ import uuid
 from collections import defaultdict
 
 EVERY_UNSORTED = 10  # one post in this many starts without a category
+UNPLACED_TARGET = 5  # of those, how many have no facet either: they are what Uncategorized shows
+NEAR_MISS_PROBS = (0.74, 0.58, 0.41)  # how sure the classifier was of the categories nearest to an unsorted post
 EVERY_MOVED = 12  # and one in this many is somewhere else in the trial
 MAX_CATEGORIES = 2
 LONG_READ_CHARS, QUICK_READ_CHARS = 1500, 280
@@ -85,6 +87,18 @@ def _facet(slug: str, name: str, description: str, values, sort: int) -> dict:
                        for i, (v, n, d) in enumerate(values)]}
 
 
+def _nearest(home: str, filled: list[str], parent: dict[str, str | None]) -> list[str]:
+    """The categories an unsorted post came close to: the one it was taken out
+    of, then those beside it, then those of the same branch, then any other.
+    None of them is above or beneath the first."""
+    def line(category: str) -> list[str]:  # it and those above it, the top one last
+        return [category, *(line(parent[category]) if parent[category] else [])]
+
+    others = [c for c in filled if c not in line(home) and home not in line(c)]
+    others.sort(key=lambda c: (parent[c] != parent[home], line(c)[-1] != line(home)[-1]))
+    return [home, *others][:len(NEAR_MISS_PROBS)]
+
+
 def with_samples(bundle: dict) -> dict:
     """The bundle with facets, unsorted posts, a trial run and questions added to its active run."""
     active = bundle["organization"]["runs"][0]
@@ -99,22 +113,22 @@ def with_samples(bundle: dict) -> dict:
             domains[link["item_id"]].add(link["domain"])
     active["facets"] = [_facet("format", "Format", "What kind of thing the post is or links to.", FORMATS, 0),
                         _facet("length", "Length", "How much there is to read in the post itself.", LENGTHS, 1)]
-    active["faceted"] = []
-    for item in saved:
-        chars = len(item["body"] or "")
-        length = "quick" if chars <= QUICK_READ_CHARS else "medium" if chars <= LONG_READ_CHARS else "long"
-        active["faceted"] += [{"item_id": item["id"], "value": _stable("facet", *v), "source": "classifier", "confidence": 0.95}
-                              for v in (("format", _format(item, domains[item["id"]])), ("length", length))]
-
     by_item = defaultdict(list)
     for row in active["filed"]:
         by_item[row["item_id"]].append(row)
     placed = sorted(i for i, rows in by_item.items() if siblings[rows[0]["category"]])
     unsorted = set(placed[EVERY_UNSORTED - 1::EVERY_UNSORTED])
+    unplaced = set(sorted(unsorted)[:UNPLACED_TARGET])
     moved = [i for i in placed if i not in unsorted][EVERY_MOVED - 1::EVERY_MOVED]
     home = {i: by_item[i][0]["category"] for i in placed}
-    active["evaluated"] = [{"item_id": i["id"], "near_misses": [[s, p] for s, p in zip([home[i["id"]], *siblings[home[i["id"]]]], (0.74, 0.58, 0.41))]
+    active["evaluated"] = [{"item_id": i["id"], "near_misses": [[s, p] for s, p in zip(_nearest(home[i["id"]], filled, parent), NEAR_MISS_PROBS)]
                             if i["id"] in unsorted else []} for i in saved]
+    active["faceted"] = []
+    for item in (i for i in saved if i["id"] not in unplaced):
+        chars = len(item["body"] or "")
+        length = "quick" if chars <= QUICK_READ_CHARS else "medium" if chars <= LONG_READ_CHARS else "long"
+        active["faceted"] += [{"item_id": item["id"], "value": _stable("facet", *v), "source": "classifier", "confidence": 0.95}
+                              for v in (("format", _format(item, domains[item["id"]])), ("length", length))]
     active["filed"] = [f for f in active["filed"] if f["item_id"] not in unsorted]
 
     trial = {**active, "active": False, "name": TRIAL_NAME, "strategy": "classify the unsorted posts again", "evaluated": [{**e, "near_misses": []} for e in active["evaluated"]]}

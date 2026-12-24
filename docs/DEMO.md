@@ -42,7 +42,8 @@ The command prints a summary (also saved as `SUMMARY.txt` in the bundle): totals
 - A quoted post that is itself one of your saved items but is not in the selection is left out; the item that quotes
   it shows the quote as missing.
 - So that visitors can try everything, the bundle also gets things made up for the demo: two facets, some posts left
-  uncategorized, one trial run and three questions.
+  without a category (five of them without facets too: those are in Uncategorized, each with its three nearest
+  categories), one trial run and three questions.
 - Exporting changes nothing in your library and publishes nothing. The bundle is a folder; you copy it yourself.
 
 ## 2. Set up the demo instance
