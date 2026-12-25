@@ -40,7 +40,7 @@ packages = ["kosha"]
 testpaths = ["tests"]
 
 [tool.uv.sources]
-constella = { git = "https://github.com/sreenivasanac/constella", rev = "336b892510da1985ddc1f117d7aab589ebaf3626" }
+constella = { git = "https://github.com/sreenivasanac/constella", rev = "7ca48d9c6d06be20d074c4a7fd5564b478f8cbb6" }
 
 [dependency-groups]
 dev = [
