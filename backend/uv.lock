@@ -289,7 +289,7 @@ wheels = [
 [[package]]
 name = "constella"
 version = "1.0.0a1"
-source = { git = "https://github.com/sreenivasanac/constella?rev=336b892510da1985ddc1f117d7aab589ebaf3626#336b892510da1985ddc1f117d7aab589ebaf3626" }
+source = { git = "https://github.com/sreenivasanac/constella?rev=7ca48d9c6d06be20d074c4a7fd5564b478f8cbb6#7ca48d9c6d06be20d074c4a7fd5564b478f8cbb6" }
 dependencies = [
     { name = "httpcore" },
     { name = "httpx" },
@@ -927,7 +927,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.20.1" },
     { name = "argon2-cffi", specifier = ">=25.1.0" },
     { name = "boto3", specifier = ">=1.44.9" },
-    { name = "constella", extras = ["viz"], git = "https://github.com/sreenivasanac/constella?rev=336b892510da1985ddc1f117d7aab589ebaf3626" },
+    { name = "constella", extras = ["viz"], git = "https://github.com/sreenivasanac/constella?rev=7ca48d9c6d06be20d074c4a7fd5564b478f8cbb6" },
     { name = "cryptography", specifier = ">=45" },
     { name = "fastapi", specifier = ">=0.165.0" },
     { name = "httpx", specifier = ">=0.28.1" },

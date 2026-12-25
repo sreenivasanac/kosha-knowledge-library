@@ -106,9 +106,10 @@ JUDGE (paid, cached; the model reads the first 2,000 characters of each item, li
   jev "yes/no question, spelled out" [>= p] [as name]      attaches p (0..1); >= keeps only those
   jev score "question" ["level0;level1;level2;level3"] [>= p] [as name]   4-level usefulness, 0..1
   score_labels [scope "A/B"] [targets categories|facets|all] [shortlist N|all] [kind noul|choice|score]
-    [provider fastino|gemini|typesafe|openai] [>= p] [apply]
-    each item against its N (8) nearest categories and every facet value. kind noul asks yes/no for each, choice asks which one
-    or none, score asks how well each fits. Without `apply` it only reports; with it the answers are filed (origin:classifier).
+    [provider fastino|gemini|typesafe|openai] [>= p] [new_as name] [apply]
+    each item against its N (8) nearest categories and every facet value. kind noul asks yes/no for each, choice asks which one,
+    needs_new_category or uncategorized (saving substantive misfits to @needs_new_folder or @<name>), score asks how well each fits.
+    Without `apply` it only reports; with it the answers are filed (origin:classifier).
     Asked before = free, so change >= p and run it again for $0. What the owner or you filed stays.
 COMBINE      union @a | intersect @a | except @a
 SUMMARISE    count | count by author|domain|category|facet|state|origin|folder|month|year|source|type|lang [top N]
@@ -695,7 +696,7 @@ def s_score_labels(ctx: Ctx, stage: Stage):
     apply = bool(toks) and toks[-1].text.lower() == "apply" and not toks[-1].quoted
     opts = _options(stage, toks[:-1] if apply else toks, {
         ">=": _threshold, "scope": lambda t: t, "targets": _one_of("categories", "facets", "all"), "shortlist": _shortlist_size,
-        "kind": _one_of(*SCORE_KINDS), "provider": _one_of(*DECIDERS)})
+        "kind": _one_of(*SCORE_KINDS), "provider": _one_of(*DECIDERS), "new_as": _name})
     accept, kind = opts.get(">=", jev.DEFAULT_THRESHOLD), opts.get("kind", "noul")
     tree, within = ctx.tree(), None
     if "scope" in opts:
@@ -750,7 +751,10 @@ def s_score_labels(ctx: Ctx, stage: Stage):
         a.facets = {slug: [m for m in ms if m.source != "classifier" or m.facet_value_stable_id not in covered] for slug, ms in a.facets.items()}
     result = taxonomy.reconcile(ctx.session, tree, read, held, scored=scored.scores, choices=scored.choice_selections,
                                 hashes=scored.classification_hashes, accept=accept, secondary_accept=max(accept, DEFAULT_SECONDARY_ACCEPT_CUTOFF))
-    _report(ctx, tree, result, criteria, accept)
+    found = core.diagnose({str(i): a for i, a in result.items()}, tree.core)
+    new_ids = [int(i) for i in found["needs_new_category"]]
+    new_set_name = _scoped(ctx, opts.get("new_as", "needs_new_folder"))
+    _report(ctx, tree, result, criteria, accept, found=found, new_set_name=new_set_name if new_ids else None)
     ctx.answers["p"], ctx.last_alias = {i: round(m.confidence, 4) for i, a in result.items() for m in a.categories
                                         if m.role == "primary" and m.confidence is not None}, "p"
     placed = sorted([(i, m.category_stable_id, m.role) for i, a in result.items() for m in a.categories]
@@ -761,17 +765,22 @@ def s_score_labels(ctx: Ctx, stage: Stage):
         ctx.out.append(_done("score_labels apply", {"filed": len({i for i, _, _ in placed}), "of": len(read)}, ctx.batch_id))
     else:
         savepoint.rollback()
+    if kind == "choice":  # kept after commit/rollback so @needs_new_folder persists on dry-runs and clears stale rows when empty
+        save_set(ctx, new_set_name, new_ids)
     left = {"skipped_thin": thin, "no_vector": no_vector, "unanswered": len(scored.failed_ids), "withheld": len(scored.withheld_ids)}
     return note + "".join(f" {k}={n}" for k, n in left.items() if n)
 
 
-def _report(ctx: Ctx, tree: taxonomy.Loaded, result: dict, criteria: list, accept: float) -> None:
-    found = core.diagnose({str(i): a for i, a in result.items()}, tree.core)
+def _report(ctx: Ctx, tree: taxonomy.Loaded, result: dict, criteria: list, accept: float,
+            found: dict | None = None, new_set_name: str | None = None) -> None:
+    found = core.diagnose({str(i): a for i, a in result.items()}, tree.core) if found is None else found
     states, hints = found["dispositions"], found["hints"]
     asked = Counter(c.kind for c in criteria)
     ctx.out.append(f"score_labels >= {accept}: placed {states['placed']} of {len(result)}, in more than one {found['multi_category']}, "
                    f"facet_only {states['facet_only']}, unplaced {states['unplaced']}, doubtful {found['doubtful']}; "
                    f"asked about {asked['category']} categories (empty {len(hints['empty'])}) and {asked['facet_value']} facet values")
+    if new_set_name:
+        ctx.out.append(f"  needs_new_folder: {len(found['needs_new_category'])} items (saved @{new_set_name})")
     ctx.out += [f"  {tree.path(sid)}  {n}" for sid, n in sorted(hints["sizes"].items(), key=lambda kv: -kv[1])[:10] if n]
     ctx.out += [f"  facet {tree.core.path_or_slug(sid)}  {n}" for sid, n in sorted(found["facet_values"].items(), key=lambda kv: -kv[1])[:10] if n]
     ctx.out += [f"  just missed: {tree.path(sid)}  {n}" for sid, n in found["near_misses"][:5]]
@@ -965,7 +974,8 @@ def _draw(ctx: Ctx, vectors, names: list[str], groups: list, prefix: str) -> Non
             ctx.out.append(f"viz: no map ({exc})")
             return
         ctx.image = base64.b64encode(path.read_bytes()).decode()
-    ctx.out.append("viz: one dot per item, coloured by group; only nearness within the map means something")
+    sampled = f" (sampled 2000 of {len(names)} items for map)" if len(names) > 2000 else ""
+    ctx.out.append(f"viz: one dot per item, coloured by group; only nearness within the map means something{sampled}")
 
 
 # --- Rows -------------------------------------------------------------------

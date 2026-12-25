@@ -502,6 +502,39 @@ def test_score_labels_which_one_and_how_well(session, user, lib, fake, filed):
     assert "No category at Nope" in monkey.message and monkey.position == 25
 
 
+def test_score_labels_choice_saves_needs_new_folder_on_dry_run_and_apply(session, user, lib, fake, filed):
+    item_id = lib["robot"][0]
+    session.execute(Item.__table__.update().where(Item.id == item_id).values(body="Substantive post about quantum circuits and qubits"))
+    session.commit()
+    orig = fake.answer
+
+    def answer_with_new(question, words: str) -> Answer:
+        if question.kind == "choice" and "quantum" in words.lower():
+            assert "__new_category__" in question.options and "__none__" in question.options
+            return Answer(None, "__new_category__", 0.85, {k: 0.85 if k == "__new_category__" else 0.02 for k in question.options})
+        return orig(question, words)
+
+    fake.answer = answer_with_new
+    dry = q(session, user, f"where id:{item_id} | score_labels kind choice targets categories")
+    assert "placed 0 of 1" in dry["text"] and "needs_new_folder: 1 items (saved @needs_new_folder)" in dry["text"]
+    saved = session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder"))
+    assert saved is not None and saved.item_ids == [item_id]
+    assert q(session, user, "where @needs_new_folder")["n"] == 1
+
+    applied = q(session, user, f"where id:{item_id} | score_labels kind choice targets categories new_as custom_gap apply")
+    assert "placed 0 of 1" in applied["text"] and "needs_new_folder: 1 items (saved @custom_gap)" in applied["text"]
+    custom = session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "custom_gap"))
+    assert custom is not None and custom.item_ids == [item_id]
+    assert session.scalar(select(func.count()).select_from(ItemCategory).where(ItemCategory.item_id == item_id)) == 0
+
+    # A subsequent choice run that finds no misfits clears the stale saved set, while noul leaves it alone.
+    fake.answer = orig
+    q(session, user, f"where id:{lib['rag'][0]} | score_labels kind noul targets categories")
+    assert session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder")).item_ids == [item_id]
+    q(session, user, f"where id:{lib['rag'][0]} | score_labels kind choice targets categories")
+    assert session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder")).item_ids == []
+
+
 # --- Enriching --------------------------------------------------------------
 def test_a_facet_round_leaves_what_the_category_round_noted(session, user, lib, fake, filed):
     confirmed(session, user, "all | score_labels targets categories >= 0.96 apply")  # nothing is sure enough, all is judged
