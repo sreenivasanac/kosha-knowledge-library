@@ -735,7 +735,7 @@ def s_score_labels(ctx: Ctx, stage: Stage):
         values = [c.target_stable_id for c in criteria if c.kind == "facet_value"]
         wanted = {i: [*sids, *values] for i, sids in near.items()}
     if not items:
-        if kind == "choice":
+        if kind == "choice" and categories:
             _save_gap_set(ctx, new_set_name, [], [])
         ctx.out.append("score_labels: no item in the set has enough text" + (" and an embedding (jobs: embed)" if no_vector else ""))
         return None
@@ -775,7 +775,7 @@ def s_score_labels(ctx: Ctx, stage: Stage):
         ctx.out.append(_done("score_labels apply", {"filed": len({i for i, _, _ in placed}), "of": len(read)}, ctx.batch_id))
     else:
         savepoint.rollback()
-    if kind == "choice" and not ctx.halted:  # keep source sets intact during apply previews; preserve unresolved members on retry
+    if kind == "choice" and categories and not ctx.halted:  # keep source sets intact during apply previews or facet-only runs; preserve unresolved members on retry
         _save_gap_set(ctx, new_set_name, read, new_ids)
     if new_ids:
         suffix = f" (saved @{new_set_name})" if not ctx.halted else f" (will save @{new_set_name} on confirm)"

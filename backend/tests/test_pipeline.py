@@ -527,9 +527,11 @@ def test_score_labels_choice_saves_needs_new_folder_on_dry_run_and_apply(session
     assert custom is not None and custom.item_ids == [item_id]
     assert session.scalar(select(func.count()).select_from(ItemCategory).where(ItemCategory.item_id == item_id)) == 0
 
-    # A subsequent choice run that finds no misfits clears the stale saved set, while noul leaves it alone.
+    # A subsequent choice run that finds no misfits clears the stale saved set, while noul and facet-only runs leave it alone.
     fake.answer = orig
     q(session, user, f"where id:{lib['rag'][0]} | score_labels kind noul targets categories")
+    assert session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder")).item_ids == [item_id]
+    q(session, user, f"where id:{lib['rag'][0]} | score_labels kind choice targets facets")
     assert session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder")).item_ids == [item_id]
     q(session, user, f"where id:{lib['rag'][0]} | score_labels kind choice targets categories")
     assert session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder")).item_ids == []
