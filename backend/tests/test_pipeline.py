@@ -535,6 +535,20 @@ def test_score_labels_choice_saves_needs_new_folder_on_dry_run_and_apply(session
     assert session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder")).item_ids == []
 
 
+def test_score_labels_apply_preview_does_not_overwrite_source_set(session, user, lib, fake, filed):
+    q(session, user, "where from:ada | as @needs_new_folder | count")
+    before = list(session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder")).item_ids)
+    assert len(before) == N_RAG
+    pipeline = "@needs_new_folder | score_labels kind choice targets categories apply"
+    preview = q(session, user, pipeline)
+    assert "PREVIEW" in preview["text"] and preview["confirm"]
+    assert session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder")).item_ids == before
+    assert session.scalar(select(func.count()).select_from(ItemCategory)) == 0
+    done = q(session, user, pipeline, confirm=preview["confirm"])
+    assert f"filed={N_RAG} of={N_RAG}" in done["text"]
+    assert session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder")).item_ids == []
+
+
 # --- Enriching --------------------------------------------------------------
 def test_a_facet_round_leaves_what_the_category_round_noted(session, user, lib, fake, filed):
     confirmed(session, user, "all | score_labels targets categories >= 0.96 apply")  # nothing is sure enough, all is judged

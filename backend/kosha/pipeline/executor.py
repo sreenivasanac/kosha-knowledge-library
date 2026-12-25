@@ -754,7 +754,7 @@ def s_score_labels(ctx: Ctx, stage: Stage):
     found = core.diagnose({str(i): a for i, a in result.items()}, tree.core)
     new_ids = [int(i) for i in found["needs_new_category"]]
     new_set_name = _scoped(ctx, opts.get("new_as", "needs_new_folder"))
-    _report(ctx, tree, result, criteria, accept, found=found, new_set_name=new_set_name if new_ids else None)
+    _report(ctx, tree, result, criteria, accept, found=found)
     ctx.answers["p"], ctx.last_alias = {i: round(m.confidence, 4) for i, a in result.items() for m in a.categories
                                         if m.role == "primary" and m.confidence is not None}, "p"
     placed = sorted([(i, m.category_stable_id, m.role) for i, a in result.items() for m in a.categories]
@@ -765,22 +765,23 @@ def s_score_labels(ctx: Ctx, stage: Stage):
         ctx.out.append(_done("score_labels apply", {"filed": len({i for i, _, _ in placed}), "of": len(read)}, ctx.batch_id))
     else:
         savepoint.rollback()
-    if kind == "choice":  # kept after commit/rollback so @needs_new_folder persists on dry-runs and clears stale rows when empty
+    if kind == "choice" and not ctx.halted:  # keep source sets intact during apply previews; clear stale rows once done
         save_set(ctx, new_set_name, new_ids)
+    if new_ids:
+        suffix = f" (saved @{new_set_name})" if not ctx.halted else f" (will save @{new_set_name} on confirm)"
+        ctx.out.append(f"  needs_new_folder: {len(new_ids)} items{suffix}")
     left = {"skipped_thin": thin, "no_vector": no_vector, "unanswered": len(scored.failed_ids), "withheld": len(scored.withheld_ids)}
     return note + "".join(f" {k}={n}" for k, n in left.items() if n)
 
 
 def _report(ctx: Ctx, tree: taxonomy.Loaded, result: dict, criteria: list, accept: float,
-            found: dict | None = None, new_set_name: str | None = None) -> None:
+            found: dict | None = None) -> None:
     found = core.diagnose({str(i): a for i, a in result.items()}, tree.core) if found is None else found
     states, hints = found["dispositions"], found["hints"]
     asked = Counter(c.kind for c in criteria)
     ctx.out.append(f"score_labels >= {accept}: placed {states['placed']} of {len(result)}, in more than one {found['multi_category']}, "
                    f"facet_only {states['facet_only']}, unplaced {states['unplaced']}, doubtful {found['doubtful']}; "
                    f"asked about {asked['category']} categories (empty {len(hints['empty'])}) and {asked['facet_value']} facet values")
-    if new_set_name:
-        ctx.out.append(f"  needs_new_folder: {len(found['needs_new_category'])} items (saved @{new_set_name})")
     ctx.out += [f"  {tree.path(sid)}  {n}" for sid, n in sorted(hints["sizes"].items(), key=lambda kv: -kv[1])[:10] if n]
     ctx.out += [f"  facet {tree.core.path_or_slug(sid)}  {n}" for sid, n in sorted(found["facet_values"].items(), key=lambda kv: -kv[1])[:10] if n]
     ctx.out += [f"  just missed: {tree.path(sid)}  {n}" for sid, n in found["near_misses"][:5]]
