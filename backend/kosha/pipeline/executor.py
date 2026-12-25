@@ -687,6 +687,14 @@ def _score(ctx: Ctx, stage: Stage, items: list, tree: taxonomy.Loaded, criteria:
     return run, note
 
 
+def _save_gap_set(ctx: Ctx, name: str, read: list[int], new_ids: list[int]) -> None:
+    """Save items flagged as needing a new folder, preserving any existing members of the same set that were not answered in full."""
+    existing = ctx.session.scalar(select(ResultSet.item_ids).where(ResultSet.user_id == ctx.user_id, ResultSet.name == name)) or []
+    in_scope, answered = set(ctx.ids), set(read)
+    kept = list(dict.fromkeys([*new_ids, *(i for i in existing if i in in_scope and i not in answered)]))
+    save_set(ctx, name, kept)
+
+
 def s_score_labels(ctx: Ctx, stage: Stage):
     """One classification round over the run's categories and facets. The
     answers come from the cache or the provider; `core.assign` then turns them
@@ -698,6 +706,7 @@ def s_score_labels(ctx: Ctx, stage: Stage):
         ">=": _threshold, "scope": lambda t: t, "targets": _one_of("categories", "facets", "all"), "shortlist": _shortlist_size,
         "kind": _one_of(*SCORE_KINDS), "provider": _one_of(*DECIDERS), "new_as": _name})
     accept, kind = opts.get(">=", jev.DEFAULT_THRESHOLD), opts.get("kind", "noul")
+    new_set_name = _scoped(ctx, opts.get("new_as", "needs_new_folder"))
     tree, within = ctx.tree(), None
     if "scope" in opts:
         top = tree.find(opts["scope"].text)
@@ -726,6 +735,8 @@ def s_score_labels(ctx: Ctx, stage: Stage):
         values = [c.target_stable_id for c in criteria if c.kind == "facet_value"]
         wanted = {i: [*sids, *values] for i, sids in near.items()}
     if not items:
+        if kind == "choice":
+            _save_gap_set(ctx, new_set_name, [], [])
         ctx.out.append("score_labels: no item in the set has enough text" + (" and an embedding (jobs: embed)" if no_vector else ""))
         return None
     try:
@@ -753,7 +764,6 @@ def s_score_labels(ctx: Ctx, stage: Stage):
                                 hashes=scored.classification_hashes, accept=accept, secondary_accept=max(accept, DEFAULT_SECONDARY_ACCEPT_CUTOFF))
     found = core.diagnose({str(i): a for i, a in result.items()}, tree.core)
     new_ids = [int(i) for i in found["needs_new_category"]]
-    new_set_name = _scoped(ctx, opts.get("new_as", "needs_new_folder"))
     _report(ctx, tree, result, criteria, accept, found=found)
     ctx.answers["p"], ctx.last_alias = {i: round(m.confidence, 4) for i, a in result.items() for m in a.categories
                                         if m.role == "primary" and m.confidence is not None}, "p"
@@ -765,8 +775,8 @@ def s_score_labels(ctx: Ctx, stage: Stage):
         ctx.out.append(_done("score_labels apply", {"filed": len({i for i, _, _ in placed}), "of": len(read)}, ctx.batch_id))
     else:
         savepoint.rollback()
-    if kind == "choice" and not ctx.halted:  # keep source sets intact during apply previews; clear stale rows once done
-        save_set(ctx, new_set_name, new_ids)
+    if kind == "choice" and not ctx.halted:  # keep source sets intact during apply previews; preserve unresolved members on retry
+        _save_gap_set(ctx, new_set_name, read, new_ids)
     if new_ids:
         suffix = f" (saved @{new_set_name})" if not ctx.halted else f" (will save @{new_set_name} on confirm)"
         ctx.out.append(f"  needs_new_folder: {len(new_ids)} items{suffix}")

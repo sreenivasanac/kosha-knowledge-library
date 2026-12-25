@@ -549,6 +549,21 @@ def test_score_labels_apply_preview_does_not_overwrite_source_set(session, user,
     assert session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder")).item_ids == []
 
 
+def test_score_labels_preserves_unresolved_source_members_and_creates_empty_skipped_set(session, user, lib, fake, filed):
+    item_a, item_b = sorted(lib["rag"][:2])
+    q(session, user, f"where id:{item_a},{item_b} | as @needs_new_folder | count")
+    fake.fail_after = 1  # item_a is answered and resolved; item_b fails and must remain for retry
+    q(session, user, "@needs_new_folder | score_labels kind choice targets categories apply")
+    assert session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder")).item_ids == [item_b]
+
+    # A batch whose items lack embeddings still creates an empty gap set so later unions never fail.
+    fake.fail_after = None
+    session.execute(delete(ItemEmbedding))
+    session.commit()
+    q(session, user, f"where id:{item_a} | score_labels kind choice targets categories shortlist 1 new_as empty_batch")
+    assert q(session, user, "where @empty_batch")["n"] == 0
+
+
 # --- Enriching --------------------------------------------------------------
 def test_a_facet_round_leaves_what_the_category_round_noted(session, user, lib, fake, filed):
     confirmed(session, user, "all | score_labels targets categories >= 0.96 apply")  # nothing is sure enough, all is judged
