@@ -208,7 +208,11 @@ def _legacy_layout(tweet: dict) -> dict:
         # A quote inside a quote arrives twice: whole under `nested_…`, and as a stub.
         whole = dig(tweet, "nested_quoted_tweet_results", "result")
         result = whole if isinstance(whole, dict) and whole.get("details") else quoted.get("result")
-        if isinstance(result, dict) and (result.get("details") or result.get("__typename") != "Tweet"):
+        if not isinstance(result, dict):
+            return out
+        # Kept unless it is the stub: a whole post in either layout, or a tombstone.
+        stub = result.get("__typename") == "Tweet" and not result.get("details") and dig(result, "legacy", "full_text") is None
+        if not stub:
             out["quoted_status_result"] = {"result": result}
     return out
 

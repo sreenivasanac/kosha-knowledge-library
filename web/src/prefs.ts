@@ -25,9 +25,20 @@ export function applyTheme(theme: Theme = getTheme()) {
   if (theme === 'system') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
 }
+const themeListeners = new Set<() => void>();
+/** For `useSyncExternalStore`: the theme button redraws whichever way the theme was changed. */
+export const subscribeTheme = (notify: () => void) => (themeListeners.add(notify), () => void themeListeners.delete(notify));
 export function setTheme(theme: Theme) {
   write(STORAGE_KEYS.theme, theme);
   applyTheme(theme);
+  themeListeners.forEach((notify) => notify());
+}
+export const nextTheme = (theme: Theme): Theme => THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
+/** Steps system, light, dark; returns the theme now chosen. */
+export function cycleTheme(): Theme {
+  const next = nextTheme(getTheme());
+  setTheme(next);
+  return next;
 }
 
 export const preferredView = (): View => VIEWS.find((v) => v === read(STORAGE_KEYS.view)) ?? 'list';

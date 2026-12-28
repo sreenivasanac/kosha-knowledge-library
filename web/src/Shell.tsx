@@ -17,7 +17,7 @@ import { KeyboardLayer } from './KeyboardLayer';
 import { goQuery, hasDrawer, setSearch, validateLibrarySearch } from './nav';
 import { Overlays, Toasts } from './Overlays';
 import { FacetChips } from './FacetFilter';
-import { getTheme, setTheme, THEMES, type Theme } from './prefs';
+import { getTheme, nextTheme, subscribeTheme, type Theme } from './prefs';
 import { hasToken, quoteValue } from './query';
 import { categoryToken, flattenCategories, runsQuery, showPath, STATE_TOKENS, taxonomyQuery, type CategoryNode } from './taxonomy';
 import { openOverlay, setSidebarOpen, setState, toast, toastError, useStore } from './store';
@@ -148,14 +148,14 @@ const THEME_ICONS = { system: Monitor, light: Sun, dark: Moon } satisfies Record
 
 /** One button that steps through system, light and dark; the choice is kept in this browser (prefs.ts). */
 function ThemeButton() {
-  const [theme, setThemeState] = useState<Theme>(getTheme);
-  const next = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
+  const theme = useSyncExternalStore(subscribeTheme, getTheme);
   const Icon = THEME_ICONS[theme];
-  const label = `Theme: ${theme}. Switch to ${next}`;
   return (
-    <Button variant="ghost" className="justify-center px-2 max-lg:min-h-[44px] max-lg:min-w-[44px]" title={label} aria-label={label} onClick={() => (setTheme(next), setThemeState(next))}>
-      <Icon size={15} />
-    </Button>
+    <Hint label={`Theme: ${theme}`} action="view.theme">
+      <Button variant="ghost" className="justify-center px-2 max-lg:min-h-[44px] max-lg:min-w-[44px]" aria-label={`Theme: ${theme}. Switch to ${nextTheme(theme)}`} onClick={() => runAction('view.theme')}>
+        <Icon size={15} />
+      </Button>
+    </Hint>
   );
 }
 
