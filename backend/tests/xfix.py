@@ -92,3 +92,22 @@ def bookmarks_page():
 
 def envelope(kind, payload, **meta):
     return {"source": "x", "kind": kind, "meta": meta, "payload": payload}
+
+
+# --- The layout X sends since December 2026 (`BookmarkTimeline`) --------------
+def tweet_new(tid, text, user=USER_A, created_ms=NOV_10, **extra):
+    """A post in the newer layout: text under `details`, counts under `counts`,
+    media under `media_entities2`, links under `url_entities`."""
+    return {"__typename": "Tweet", "rest_id": tid, "core": {"user_results": {"result": user}},
+            "views": {"count": "1234"},
+            "details": {"full_text": text, "created_at_ms": created_ms, "display_text_range": [0, len(text)]},
+            "counts": {"favorite_count": 5, "retweet_count": 2, "reply_count": 1},
+            "legacy": {"lang": "en", "conversation_id_str": tid, "entities": {"urls": []}},
+            "media_entities2": [], "url_entities": [], **extra}
+
+
+def timeline_new(entries, key="bookmark_timeline_v2"):
+    """The newer timeline: `entry_id` / `sort_index`, and `__typename` in place of `type`."""
+    renamed = [{"entry_id": e["entryId"], "sort_index": e["sortIndex"], "content": e["content"]} for e in entries]
+    cursor = {"entry_id": "cursor-bottom-1", "sort_index": "1", "content": {"__typename": "TimelineTimelineCursor", "value": "c"}}
+    return {"data": {key: {"id": "x", "timeline": {"id": "BookmarksByTime-1", "instructions": [{"__typename": "TimelineAddEntries", "entries": [*renamed, cursor]}]}}}}

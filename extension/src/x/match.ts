@@ -31,7 +31,8 @@ export function matchOperation(url: string): string | null {
 }
 
 export function kindForOperation(operation: string): XKind {
-  if (operation === 'Bookmarks') return 'bookmarks_page';
+  // X renamed Bookmarks to BookmarkTimeline in December 2026 (and moved it to api.x.com).
+  if (operation === 'Bookmarks' || operation === 'BookmarkTimeline') return 'bookmarks_page';
   if (operation === 'BookmarkFolderTimeline') return 'folder_page';
   return 'folder_list'; // BookmarkFoldersSlice was the name seen in November 2026
 }
@@ -70,9 +71,10 @@ function findInstructions(node: unknown, depth = 0): unknown[] | null {
 export function countPosts(payload: unknown): number {
   let count = 0;
   for (const instruction of findInstructions(payload) ?? []) {
-    const entries = (instruction as { entries?: { entryId?: string }[] }).entries;
+    const entries = (instruction as { entries?: { entryId?: string; entry_id?: string }[] }).entries;
     if (!Array.isArray(entries)) continue;
-    count += entries.filter((e) => typeof e?.entryId === 'string' && e.entryId.startsWith('tweet-')).length;
+    // `entry_id` is the spelling in the layout X sends since December 2026.
+    count += entries.filter((e) => (e?.entryId ?? e?.entry_id)?.startsWith?.('tweet-')).length;
   }
   return count;
 }

@@ -22,7 +22,7 @@ Everything that enters Kosha from a browser (the extension, or a script run in t
 
 | `source` | `kind` | `payload` |
 |---|---|---|
-| `x` | `bookmarks_page` | Raw JSON body of X's `Bookmarks` GraphQL response |
+| `x` | `bookmarks_page` | Raw JSON body of X's `Bookmarks` GraphQL response (named `BookmarkTimeline` since December 2026, with a different layout; the server reads both) |
 | `x` | `folder_page` | Raw JSON body of `BookmarkFolderTimeline`; `meta.folder_id` and `meta.folder_name` set |
 | `x` | `folder_list` | Raw JSON body of the bookmark-folder list response |
 | `x` | `api_page` | Raw JSON body of the official API `GET /2/users/{id}/bookmarks` |

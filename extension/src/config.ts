@@ -46,7 +46,7 @@ export const X = {
    * plus an end anchor so that mutations whose names merely begin with
    * "Bookmarks" are left alone.
    */
-  graphqlPattern: /\/graphql\/[^/]+\/(Bookmarks|BookmarkFolderTimeline|BookmarkFolders\w*)(?=[?#]|$)/,
+  graphqlPattern: /\/graphql\/[^/]+\/(Bookmarks|BookmarkTimeline|BookmarkFolderTimeline|BookmarkFolders\w*)(?=[?#]|$)/,
   /** The whole-bookmarks page, under either address. */
   bookmarksRootPath: /^\/i\/(?:bookmarks|history)\/?$/,
   /** One folder's page; group 1 is the folder id. */
