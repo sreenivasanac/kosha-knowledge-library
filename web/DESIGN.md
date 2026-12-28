@@ -41,7 +41,7 @@ Tokens are CSS variables. Screens use the token classes (`bg-surface`, `text-ink
 
 shadcn's names point at these (`background` = `bg`, `card` and `popover` = `surface`, `muted` = `sunken`, `muted-foreground` = `ink-2`, `border` and `input` = `line`, `ring` = `primary`, `destructive` = `danger`), so both vocabularies give the same colours.
 
-Dark follows the system unless Settings chose a theme (`data-theme` on `<html>`). The `dark:` variant follows the same rule. A new colour needs both values and a contrast check against the surfaces it sits on (4.5:1 for text).
+Dark follows the system unless the theme button in the sidebar (or first-run setup) chose one (`data-theme` on `<html>`). The `dark:` variant follows the same rule. A new colour needs both values and a contrast check against the surfaces it sits on (4.5:1 for text).
 
 ## Type
 
