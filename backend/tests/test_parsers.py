@@ -7,7 +7,7 @@ import pytest
 from kosha.parsers import parse_capture
 from kosha.parsers.linkedin import source_id_for
 from kosha.parsers.x_graphql import epoch_report, estimate_saved_at
-from tests.xfix import NOV_10, bookmarks_page, sort_index, timeline, entry, tweet
+from tests.xfix import NOV_10, USER_B, bookmarks_page, sort_index, timeline, timeline_new, entry, tweet, tweet_new
 
 FIXTURES = Path(__file__).parent / "fixtures"
 REAL_API_SAMPLE = Path("/private/tmp/claude-501/-Users-sreenivasanac-SoftwareProjects-portfolio-website/4c587d4d-a1c9-4eb8-b867-4ecc2a524206/scratchpad/r.json")
@@ -61,6 +61,65 @@ def test_graphql_bookmarks_page():
     assert quote.saved_order == int(sort_index(NOV_10)) > long_post.saved_order
     assert quote.saved_at_est == datetime.fromtimestamp(NOV_10 / 1000, UTC)
     assert quote.fields["likes"] == 5 and quote.fields["views"] == 1234
+
+
+def test_graphql_bookmarks_page_newer_layout():
+    """What X sends since December 2026 (`BookmarkTimeline`): the same posts, laid out differently."""
+    photo = {"id_str": "2", "type": "photo", "indices": [9, 26], "expanded_url": "https://x.com/ada/status/2001/photo/1",
+             "media_url_https": "https://pbs.twimg.com/media/abc.jpg", "original_info": {"width": 800, "height": 600}}
+    video = {"id_str": "1", "type": "video", "indices": [200, 223], "expanded_url": "https://x.com/ada/status/2003/video/1",
+             "media_url_https": "https://pbs.twimg.com/amplify_video_thumb/1/img/poster.jpg",
+             "video_info": {"duration_millis": 61500, "variants": [{"bitrate": 832000, "content_type": "video/mp4", "url": "https://video.twimg.com/1/vid/480.mp4"}]}}
+    inner = tweet_new("800", "The first post", user=USER_B)
+    quoted = tweet_new("900", "Quoted &amp; original", user=USER_B,
+                       quoted_tweet_results={"rest_id": "800", "result": {"__typename": "Tweet", "rest_id": "800", "legacy": {}}},
+                       nested_quoted_tweet_results={"rest_id": "800", "result": inner})
+    long_text = "A long post. " + "x" * 300 + " Watch https://t.co/vid1"
+    entries = [
+        entry("2001", tweet_new("2001", "A chart: https://t.co/pic2", media_entities2=[photo],
+                                quoted_tweet_results={"rest_id": "900", "result": quoted}), sort_index(NOV_10)),
+        entry("2002", tweet_new("2002", "See https://t.co/a now",
+                                url_entities=[{"url": "https://t.co/a", "expanded_url": "https://www.example.com/paper", "indices": [4, 18]}],
+                                reply_to_results={"rest_id": "700"}, reply_to_user_results={"rest_id": "100"},
+                                legacy={"lang": "en", "conversation_id_str": "700", "entities": {"urls": [{"expanded_url": "https://www.example.com/paper"}]}}),
+              sort_index(NOV_10 - 1000)),
+        # A long post: the short text is cut before the media link, which is only in the long text.
+        entry("2003", tweet_new("2003", long_text[:200], media_entities2=[video], note_tweet={"note_tweet_results": {"result": {
+            "text": long_text, "entity_set": {"urls": [{"url": "https://t.co/vid1", "expanded_url": "https://x.com/ada/status/2003/video/1"}]}}}}),
+              sort_index(NOV_10 - 2000)),
+        entry("2004", tweet_new("2004", "", article={"article_results": {"result": {
+            "title": "On Treasuries", "preview_text": "Paragraph one.",
+            "cover_media_results": {"result": {"media_info": {"original_img_url": "https://pbs.twimg.com/media/cover.jpg"}}}}}}),
+              sort_index(NOV_10 - 3000)),
+    ]
+    items = by_id(parse_capture("x", "bookmarks_page", timeline_new(entries)))
+    assert set(items) == {"2001", "900", "800", "2002", "2003", "2004"}
+
+    first = items["2001"]
+    assert first.is_saved and first.fields["body"] == "A chart:"  # media link removed
+    assert first.fields["author_handle"] == "ada" and first.fields["url"] == "https://x.com/ada/status/2001"
+    assert first.fields["posted_at"] == datetime.fromtimestamp(NOV_10 / 1000, UTC)
+    assert (first.fields["likes"], first.fields["reposts"], first.fields["replies"], first.fields["views"]) == (5, 2, 1, 1234)
+    assert first.media[0]["source_key"] == "3_2" and first.media[0]["original_url"].endswith("abc.jpg")  # the older layout's key
+    assert first.relations == [{"relation": "quotes", "to_source_id": "900", "target_state": "held"}]
+    assert first.saved_order == int(sort_index(NOV_10)) and first.saved_at_est == datetime.fromtimestamp(NOV_10 / 1000, UTC)
+    # A quote inside the quote arrives whole in this layout.
+    assert items["900"].fields["body"] == "Quoted & original" and not items["900"].is_saved
+    assert items["900"].relations == [{"relation": "quotes", "to_source_id": "800", "target_state": "held"}]
+    assert items["800"].fields["body"] == "The first post"
+
+    reply = items["2002"]
+    assert reply.fields["body"] == "See https://www.example.com/paper now"
+    assert [link["url"] for link in reply.links] == ["https://www.example.com/paper"]
+    assert {(r["relation"], r["to_source_id"]) for r in reply.relations} == {("replies_to", "700"), ("thread_member", "700")}
+
+    long_post = items["2003"]
+    assert long_post.fields["body"].endswith("x Watch")  # media link removed, as in the older layout
+    assert long_post.media[0]["source_key"] == "13_1" and long_post.fields["duration_s"] == 62
+
+    article = items["2004"]
+    assert article.fields["title"] == "On Treasuries" and article.fields["body"] == "Paragraph one."
+    assert article.media[0]["original_url"] == "https://pbs.twimg.com/media/cover.jpg"
 
 
 def test_folder_page_and_folder_list():

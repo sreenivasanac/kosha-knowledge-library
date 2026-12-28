@@ -72,6 +72,7 @@ export const ACTIONS: ActionDef[] = [
   { id: 'view.list', area: 'View', label: 'List view', keys: 'v l' },
   { id: 'view.grid', area: 'View', label: 'Grid view', keys: 'v g' },
   { id: 'view.compact', area: 'View', label: 'Compact rows', keys: 'v c' },
+  { id: 'view.theme', area: 'View', label: 'Switch theme: system, light, dark', keys: 'v t' },
   { id: 'help', area: 'View', label: 'Shortcut help', keys: '?' },
 
   { id: 'proposed.approveTree', area: 'Proposed', label: 'Approve the open category and all under it', keys: 'Shift+a' },

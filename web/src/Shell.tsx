@@ -6,7 +6,7 @@ import { Kbd } from '@/components/ui/kbd';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
-import { Archive, ChevronRight, CircleDot, HelpCircle, Inbox, LogOut, MessageCircleQuestion, PanelLeftClose, PanelLeftOpen, Pencil, RefreshCw, Search, Settings, Sparkles, Star, FolderMinus, ListTodo, Terminal, X } from 'lucide-react';
+import { Archive, ChevronRight, CircleDot, HelpCircle, Inbox, LogOut, MessageCircleQuestion, PanelLeftClose, PanelLeftOpen, Pencil, RefreshCw, Search, Settings, Sparkles, Star, FolderMinus, ListTodo, Monitor, Moon, Sun, Terminal, X } from 'lucide-react';
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { runAction } from './actions';
 import { api, collectionsQuery, facetsQuery, invalidateLibrary, meQuery, setMe, statsQuery, useCapabilities, useIsDemo, useLists, useSavedViews } from './api';
@@ -17,6 +17,7 @@ import { KeyboardLayer } from './KeyboardLayer';
 import { goQuery, hasDrawer, setSearch, validateLibrarySearch } from './nav';
 import { Overlays, Toasts } from './Overlays';
 import { FacetChips } from './FacetFilter';
+import { getTheme, nextTheme, subscribeTheme, type Theme } from './prefs';
 import { hasToken, quoteValue } from './query';
 import { categoryToken, flattenCategories, runsQuery, showPath, STATE_TOKENS, taxonomyQuery, type CategoryNode } from './taxonomy';
 import { openOverlay, setSidebarOpen, setState, toast, toastError, useStore } from './store';
@@ -140,6 +141,21 @@ function SyncStatus({ lastCapture, empty }: { lastCapture: string | null; empty:
         {text}
       </span>
     </p>
+  );
+}
+
+const THEME_ICONS = { system: Monitor, light: Sun, dark: Moon } satisfies Record<Theme, unknown>;
+
+/** One button that steps through system, light and dark; the choice is kept in this browser (prefs.ts). */
+function ThemeButton() {
+  const theme = useSyncExternalStore(subscribeTheme, getTheme);
+  const Icon = THEME_ICONS[theme];
+  return (
+    <Hint label={`Theme: ${theme}`} action="view.theme">
+      <Button variant="ghost" className="justify-center px-2 max-lg:min-h-[44px] max-lg:min-w-[44px]" aria-label={`Theme: ${theme}. Switch to ${nextTheme(theme)}`} onClick={() => runAction('view.theme')}>
+        <Icon size={15} />
+      </Button>
+    </Hint>
   );
 }
 
@@ -321,6 +337,7 @@ function Sidebar({ rail }: { rail: boolean }) {
           <HelpCircle size={15} />
         </Button></Hint>
         <span className="flex-1" />
+        <ThemeButton />
         <Button variant="ghost" className="px-2" title={`Sign out ${me?.email ?? ''}`} aria-label="Sign out" onClick={signOut}>
           <LogOut size={15} />
         </Button>

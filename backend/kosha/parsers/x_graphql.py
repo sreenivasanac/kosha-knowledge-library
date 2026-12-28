@@ -1,5 +1,11 @@
-"""Parser for X's web GraphQL bookmark responses (`Bookmarks`,
-`BookmarkFolderTimeline`, and the bookmark-folder list).
+"""Parser for X's web GraphQL bookmark responses (`Bookmarks`, since December
+2026 `BookmarkTimeline`; `BookmarkFolderTimeline`; and the bookmark-folder list).
+
+X has sent two layouts of the same data. The older one keeps a post's text,
+counts and media under `legacy`; the newer one (December 2026) spreads them
+over `details`, `counts`, `media_entities2` and `url_entities` and spells the
+timeline keys `entry_id` / `sort_index`. `_legacy_layout` rewrites a newer post
+into the older layout, so the rest of this module reads one layout.
 
 The tweet extraction logic (visibility wrappers, tombstones, long-text
 `note_tweet`, quoted posts, media variants, sortIndex ordering) is ported from
@@ -85,7 +91,7 @@ def find_instructions(payload: Any) -> list[dict]:
         node = stack.pop()
         if isinstance(node, dict):
             inst = node.get("instructions")
-            if isinstance(inst, list) and all(isinstance(i, dict) and "type" in i for i in inst):
+            if isinstance(inst, list) and all(isinstance(i, dict) and ("type" in i or "__typename" in i) for i in inst):
                 return inst
             stack.extend(node.values())
         elif isinstance(node, list):
@@ -93,19 +99,23 @@ def find_instructions(payload: Any) -> list[dict]:
     return []
 
 
+def _entry_id(entry: dict) -> str:
+    return entry.get("entryId") or entry.get("entry_id") or ""
+
+
 def _timeline_tweets(payload: Any) -> list[tuple[str, int | None, dict]]:
     """(entry id, sortIndex, itemContent) for every tweet entry, newest first."""
     found = []
     for inst in find_instructions(payload):
-        if inst.get("type") != "TimelineAddEntries":
+        if (inst.get("type") or inst.get("__typename")) != "TimelineAddEntries":
             continue
         for entry in inst.get("entries") or []:
             content = entry.get("content") or {}
-            sort_index = to_int(entry.get("sortIndex"))
+            sort_index = to_int(entry.get("sortIndex") or entry.get("sort_index"))
             if "itemContent" in content:
-                contents = [(entry.get("entryId", ""), content["itemContent"])]
+                contents = [(_entry_id(entry), content["itemContent"])]
             else:  # a module groups several items under one entry
-                contents = [(i.get("entryId", ""), dig(i, "item", "itemContent")) for i in content.get("items") or []]
+                contents = [(_entry_id(i), dig(i, "item", "itemContent")) for i in content.get("items") or []]
             for entry_id, item_content in contents:
                 if isinstance(item_content, dict) and "tweet_results" in item_content:
                     found.append((entry_id, sort_index, item_content))
@@ -122,7 +132,8 @@ def _unwrap(result: dict | None) -> tuple[dict | None, str | None]:
     if kind == "TweetWithVisibilityResults":
         result, kind = result.get("tweet") or {}, "Tweet"
     if kind == "Tweet":
-        return (result, None) if result.get("legacy") else (None, "empty")
+        # A stub (a quote inside a quote) has neither the older `legacy` text nor the newer `details`.
+        return (result, None) if dig(result, "legacy", "full_text") is not None or result.get("details") else (None, "empty")
     if kind == "TweetTombstone":
         return None, dig(result, "tombstone", "text", "text") or "tombstone"
     if kind == "TweetUnavailable":
@@ -136,6 +147,79 @@ def _parse_time(value: str | None) -> datetime | None:
         return datetime.strptime(value or "", "%a %b %d %H:%M:%S %z %Y")
     except ValueError:
         return None
+
+
+# `media_key` is "<kind>_<id>"; the newer layout sends only the id. Rebuilding
+# the key keeps one media row per file when a post arrives in both layouts.
+# (Checked on 100 posts held in both: photo 3, amplify video 13, other video 7.
+# 16 for an animated GIF is X's long-standing prefix, not seen in that sample.)
+def _media_key(m: dict) -> str | None:
+    if m.get("media_key") or not m.get("id_str"):
+        return m.get("media_key")
+    kind = m.get("type")
+    if kind == "animated_gif":
+        prefix = "16"
+    elif kind == "video":
+        prefix = "13" if "amplify_video" in (m.get("media_url_https") or "") else "7"
+    else:
+        prefix = "3"
+    return f"{prefix}_{m['id_str']}"
+
+
+def _legacy_layout(tweet: dict) -> dict:
+    """A post in the newer layout, rewritten into the older one (see the module
+    docstring). A post already in the older layout is returned as it is."""
+    details = tweet.get("details")
+    if not isinstance(details, dict):
+        return tweet
+    legacy = dict(tweet.get("legacy") or {})
+    text = details.get("full_text") or ""
+    legacy.setdefault("full_text", text)
+    legacy.setdefault("display_text_range", details.get("display_text_range"))
+    for name, value in (tweet.get("counts") or {}).items():
+        legacy.setdefault(name, value)
+    legacy.setdefault("id_str", tweet.get("rest_id"))
+    legacy.setdefault("user_id_str", dig(tweet, "core", "user_results", "result", "rest_id"))
+    legacy.setdefault("in_reply_to_status_id_str", dig(tweet, "reply_to_results", "rest_id"))
+    legacy.setdefault("in_reply_to_user_id_str", dig(tweet, "reply_to_user_results", "rest_id"))
+
+    # The newer layout gives the media link's place in the short text, not the
+    # link itself. A long post's text is cut before it; there the link is the
+    # one in the long text that expands to the same address as the media.
+    note_urls = dig(tweet, "note_tweet", "note_tweet_results", "result", "entity_set", "urls") or []
+    by_expanded = {u.get("expanded_url"): u.get("url") for u in note_urls if u.get("expanded_url")}
+    media = []
+    for m in tweet.get("media_entities2") or []:
+        start, end = (m.get("indices") or [0, 0])[:2]
+        link = text[start:end] if text[start:end].startswith("https://t.co/") else by_expanded.get(m.get("expanded_url"))
+        media.append({**m, "media_key": _media_key(m), "url": m.get("url") or link})
+    entities = dict(legacy.get("entities") or {})
+    if "url_entities" in tweet:  # `legacy.entities.urls` keeps only the expanded address here
+        entities["urls"] = tweet["url_entities"]
+    if media:
+        entities["media"] = media
+        legacy["extended_entities"] = {"media": media}
+    legacy["entities"] = entities
+
+    out = {**tweet, "legacy": legacy}
+    quoted = tweet.get("quoted_tweet_results") or tweet.get("nested_quoted_tweet_results")
+    if isinstance(quoted, dict):
+        legacy.setdefault("quoted_status_id_str", quoted.get("rest_id"))
+        # A quote inside a quote arrives twice: whole under `nested_…`, and as a stub.
+        whole = dig(tweet, "nested_quoted_tweet_results", "result")
+        result = whole if isinstance(whole, dict) and whole.get("details") else quoted.get("result")
+        if not isinstance(result, dict):
+            return out
+        # Kept unless it is the stub: a whole post in either layout, or a tombstone.
+        stub = result.get("__typename") == "Tweet" and not result.get("details") and dig(result, "legacy", "full_text") is None
+        if not stub:
+            out["quoted_status_result"] = {"result": result}
+    return out
+
+
+def _from_ms(value: Any) -> datetime | None:
+    ms = to_int(value)
+    return datetime.fromtimestamp(ms / 1000, UTC) if ms else None
 
 
 def best_variant(variants: list[dict]) -> dict | None:
@@ -156,7 +240,7 @@ def _media_rows(legacy: dict) -> list[dict]:
         best = best_variant(variants)
         is_moving = m.get("type") in ("video", "animated_gif")
         rows.append({
-            "source_key": m.get("media_key") or m.get("id_str") or m.get("media_url_https"),
+            "source_key": _media_key(m) or m.get("media_url_https"),
             "type": m.get("type") or "photo",
             "position": position,
             "original_url": best["url"] if is_moving and best else m.get("media_url_https"),
@@ -198,7 +282,8 @@ def _article(tweet: dict) -> dict | None:
         return None
     blocks = dig(art, "content_state", "blocks") or []
     body = art.get("plain_text") or "\n\n".join(b.get("text", "") for b in blocks) or art.get("preview_text")
-    return {"title": art.get("title"), "body": body, "cover": dig(art, "cover_media", "media_info", "original_img_url")}
+    cover = dig(art, "cover_media", "media_info", "original_img_url") or dig(art, "cover_media_results", "result", "media_info", "original_img_url")
+    return {"title": art.get("title"), "body": body, "cover": cover}
 
 
 def _status_url_matches(url: str | None, tweet_id: str | None) -> bool:
@@ -222,6 +307,7 @@ def _x_translation(tweet: dict) -> dict:
 def parse_tweet(tweet: dict, out: dict[str, ParsedItem], is_saved: bool) -> ParsedItem:
     """Turn one unwrapped Tweet object into a ParsedItem (and, through `out`,
     its quoted post as a context item)."""
+    tweet = _legacy_layout(tweet)
     legacy = tweet["legacy"]
     tweet_id = tweet.get("rest_id") or legacy.get("id_str")
     user = dig(tweet, "core", "user_results", "result") or {}
@@ -296,7 +382,7 @@ def parse_tweet(tweet: dict, out: dict[str, ParsedItem], is_saved: bool) -> Pars
             "author_name": dig(user, "core", "name") or dig(user, "legacy", "name"),
             "author_handle": handle,
             "author_avatar": dig(user, "avatar", "image_url") or dig(user, "legacy", "profile_image_url_https"),
-            "posted_at": _parse_time(legacy.get("created_at")),
+            "posted_at": _parse_time(legacy.get("created_at")) or _from_ms(dig(tweet, "details", "created_at_ms")),
             "lang": legacy.get("lang"),
             **_x_translation(tweet),
             "likes": legacy.get("favorite_count"),

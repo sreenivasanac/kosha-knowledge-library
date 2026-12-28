@@ -58,7 +58,7 @@
   --input: var(--line);
   --ring: var(--primary);
 }
-/* Dark follows the system unless Settings picked a theme (`data-theme` on <html>, see prefs.ts).
+/* Dark follows the system unless the theme button picked one (`data-theme` on <html>, see prefs.ts).
    The two dark blocks hold the same values: one for "system", one for an explicit choice. */
 :root[data-theme='light'] {
   color-scheme: light;

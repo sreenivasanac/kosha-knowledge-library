@@ -9,6 +9,8 @@ describe('matchOperation', () => {
     expect(matchOperation(api('BookmarkFolderTimeline'))).toBe('BookmarkFolderTimeline');
     expect(matchOperation(api('BookmarkFoldersSlice'))).toBe('BookmarkFoldersSlice');
     expect(matchOperation(api('Bookmarks', ''))).toBe('Bookmarks');
+    // December 2026: renamed, and served from api.x.com.
+    expect(matchOperation('https://api.x.com/graphql/8fb_YpAbCdEf/BookmarkTimeline?variables=%7B%7D')).toBe('BookmarkTimeline');
   });
 
   it('ignores other requests, including mutations that only start with the same letters', () => {
@@ -24,6 +26,7 @@ describe('matchOperation', () => {
 describe('kinds and folders', () => {
   it('maps operations to envelope kinds', () => {
     expect(kindForOperation('Bookmarks')).toBe('bookmarks_page');
+    expect(kindForOperation('BookmarkTimeline')).toBe('bookmarks_page');
     expect(kindForOperation('BookmarkFolderTimeline')).toBe('folder_page');
     expect(kindForOperation('BookmarkFoldersSlice')).toBe('folder_list');
   });
@@ -51,6 +54,11 @@ describe('countPosts', () => {
   it('counts posts and not cursors', () => {
     expect(countPosts(page(['tweet-1', 'tweet-2', 'cursor-top-9', 'cursor-bottom-9']))).toBe(2);
     expect(countPosts(page(['cursor-top-9', 'cursor-bottom-9']))).toBe(0);
+  });
+
+  it('counts posts in the layout X sends since December 2026 (entry_id)', () => {
+    const entries = [{ entry_id: 'tweet-1' }, { entry_id: 'tweet-2' }, { entry_id: 'cursor-bottom-9' }];
+    expect(countPosts({ data: { bookmark_timeline_v2: { timeline: { instructions: [{ __typename: 'TimelineAddEntries', entries }] } } } })).toBe(2);
   });
 
   it('finds the timeline under another key, as a folder response has, and survives junk', () => {

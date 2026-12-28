@@ -5,6 +5,7 @@
  */
 import { api, ApiError, fetchItems, invalidateLibrary, listOfQuery, queryClient, type Item, type ItemPage } from './api';
 import { currentSearch, goQuery, goTo, hasDrawer, isLibraryPath, pathname, setSearch, withDefaults } from './nav';
+import { cycleTheme } from './prefs';
 import { toggleToken } from './query';
 import { activeId, closeOverlay, drawerId, getState, openOverlay, setState, targetIds, toast, toastError } from './store';
 import type { View } from './constants';
@@ -288,6 +289,7 @@ const handlers: Record<string, () => void> = {
   'view.list': () => setView('list'),
   'view.grid': () => setView('grid'),
   'view.compact': () => setView('compact'),
+  'view.theme': () => toast(`Theme: ${cycleTheme()}`),
   help: () => openOverlay({ kind: 'help' }),
 };
 
