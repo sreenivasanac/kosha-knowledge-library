@@ -18,7 +18,7 @@ import { cn } from '@/lib/utils';
 import { api, type ItemPage } from './api';
 import { ago, usd } from './format';
 import { PageHeader } from './PageHeader';
-import { toast } from './store';
+import { toast, toastError } from './store';
 import {
   flattenCategories,
   runLiveQuery,
@@ -107,7 +107,7 @@ export function RunCockpitPage() {
   const client = useQueryClient();
 
   const liveQ = useQuery({ ...runLiveQuery(runId), enabled: Number.isFinite(runId) && runId > 0 });
-  const taxQ = useQuery({ ...taxonomyQuery(runId), enabled: Number.isFinite(runId) && runId > 0 });
+  const taxQ = useQuery({ ...taxonomyQuery(runId), enabled: Number.isFinite(runId) && runId > 0, refetchInterval: 5000 });
   const sampleItemsQ = useQuery({
     queryKey: ['run-cockpit-items', runId],
     queryFn: () => api<ItemPage>(`/api/items?run_id=${runId}&page=1&page_size=25`),
@@ -134,6 +134,7 @@ export function RunCockpitPage() {
       toast(`Run ${action} requested`);
       void client.invalidateQueries({ queryKey: ['run-live', runId] });
     },
+    onError: toastError,
   });
 
   const gateMut = useMutation({

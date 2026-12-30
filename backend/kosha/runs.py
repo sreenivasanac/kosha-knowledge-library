@@ -417,6 +417,8 @@ def open_gate(session: Session, user_id: int, run: OrganizationRun, gate: str, s
     if gate not in VALID_GATES:
         raise TaxonomyError(f"Unknown gate {gate!r}; expected one of {', '.join(VALID_GATES)}", 422)
     _hold_trial(session, user_id, run)
+    if run.control_state in ("pause_requested", "pausing", "paused", "stop_requested", "stopped"):
+        raise TaxonomyError(f"Run {run.id} is halted ({run.control_state}); wait for owner resume before opening {gate}", 409)
     now = datetime.now(UTC)
     digests = _current_digests(session, run)
     run.control_state = "awaiting_gate"
@@ -577,37 +579,48 @@ def ack_feedback(session: Session, user_id: int, run: OrganizationRun, ids: list
 
 
 def check_control(session: Session, user_id: int, run: OrganizationRun) -> tuple[str | None, list[dict]]:
-    """Call-entry control check: updates ``last_agent_seen_at``, transitions ``pause_requested``->``paused``
-    and ``stop_requested``->``stopped``, and returns ``(halt_banner_or_None, queued_feedback_rows)``."""
+    """Call-entry control check: updates ``last_agent_seen_at`` without holding a long run-row lock,
+    transitions ``pause_requested``->``paused`` and ``stop_requested``->``stopped``, and returns
+    ``(halt_banner_or_None, queued_feedback_rows)``."""
     session.refresh(run)
     now = datetime.now(UTC)
-    run.last_agent_seen_at = now
     banner: str | None = None
+    next_state: str | None = None
     if run.control_state in ("pause_requested", "pausing", "paused"):
         if run.control_state != "paused":
-            run.control_state = "paused"
-            session.commit()
+            next_state = "paused"
         banner = f"CONTROL: PAUSED (run={run.id}). Stop issuing writes/System-1 calls, share the Kosha /runs/{run.id} URL, and end your turn cleanly."
     elif run.control_state in ("stop_requested", "stopped"):
         if run.control_state != "stopped":
-            run.control_state = "stopped"
-            session.commit()
+            next_state = "stopped"
         banner = f"CONTROL: STOPPED (run={run.id}). Save/summarize progress and exit cleanly; cached answers remain in score_cache."
     elif run.control_state == "awaiting_gate":
         banner = f"CONTROL: AWAITING_GATE ({run.active_gate}, run={run.id}). Wait for owner approval in Kosha /runs/{run.id} and end your turn cleanly."
+    # Update heartbeat (and any halt transition) in a short committed transaction so the run row lock
+    # is never held while a pipeline waits for lock_tree (prevents deadlock with Pause/Stop).
+    run.last_agent_seen_at = now
+    if next_state is not None:
+        run.control_state = next_state
+    session.commit()
     return banner, pending_feedback(session, user_id, run.id)
 
 
 def gate_approved_for_apply(session: Session, run: OrganizationRun) -> bool:
-    """For ``gated=true`` runs, bulk ``score_labels ... apply`` requires Gate 3a or Gate 3b approval matching current tree digest."""
+    """For ``gated=true`` runs, bulk ``score_labels ... apply`` requires Gate 3a or Gate 3b approval
+    matching the current taxonomy digest (and prompt digest when recorded)."""
     if not run.gated:
         return True
     approved = run.approved_digests or {}
     current_tree = _taxonomy_digest(load(session, run))
+    current_prompt = str((run.params or {}).get("latest_prompt_hash") or "")
     for gate in ("gate_3b", "gate_3a"):
         record = approved.get(gate)
-        if isinstance(record, dict) and record.get("taxonomy_digest") == current_tree:
-            return True
+        if not isinstance(record, dict) or record.get("taxonomy_digest") != current_tree:
+            continue
+        approved_prompt = str(record.get("prompt_digest") or "")
+        if current_prompt and approved_prompt and approved_prompt != current_prompt:
+            continue
+        return True
     return False
 
 

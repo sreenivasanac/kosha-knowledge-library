@@ -557,7 +557,8 @@ async def runs(action: str, run: int | None = None, name: str | None = None, str
             if queued:
                 lines.append(f"queued_owner_feedback ({len(queued)}):")
                 for fb in queued:
-                    lines.append(f"  id={fb['id']} targets={','.join(fb['targets'])} body={fb['body']!r}")
+                    ctx_str = f" context={json.dumps(fb['context_ref'])}" if fb.get("context_ref") else ""
+                    lines.append(f"  id={fb['id']} targets={','.join(fb['targets'])}{ctx_str} body={fb['body']!r}")
             return "\n".join(lines)
         if action == "open_gate":
             if not gate or not summary:
@@ -572,8 +573,10 @@ async def runs(action: str, run: int | None = None, name: str | None = None, str
         if action == "ack_feedback":
             if not ids:
                 raise ValueError("ack_feedback needs ids")
-            acked = organization_runs.ack_feedback(session, user.id, target, ids, receipts=receipts)
-            return f"acknowledged {len(acked)} feedback row(s): ids={[r['id'] for r in acked]}"
+            updated = organization_runs.ack_feedback(session, user.id, target, ids, receipts=receipts)
+            acked = [r["id"] for r in updated if r["status"] == "acknowledged"]
+            pending = [r["id"] for r in updated if r["status"] != "acknowledged"]
+            return f"acknowledged {len(acked)} feedback row(s): ids={acked}" + (f" (still queued pending receipts: {pending})" if pending else "")
         if action == "close":
             return ("discarded: " if discard else "closed: ") + _fmt(organization_runs.close(session, user.id, target, discard))
         if target.gated:

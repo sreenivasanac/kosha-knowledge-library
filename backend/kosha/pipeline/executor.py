@@ -1811,7 +1811,8 @@ def run_query(session: Session, user_id: int, pipeline: str, confirm: str | None
             if queued_feedback:
                 lines.append(f"queued_owner_feedback ({len(queued_feedback)}):")
                 for fb in queued_feedback:
-                    lines.append(f"  id={fb['id']} targets={','.join(fb['targets'])} body={fb['body']!r}")
+                    ctx_str = f" context={fb['context_ref']}" if fb.get("context_ref") else ""
+                    lines.append(f"  id={fb['id']} targets={','.join(fb['targets'])}{ctx_str} body={fb['body']!r}")
             session.commit()
             return {"text": "\n".join(lines), "n": 0, "stages": [], "spent_usd": 0.0, "rows": [], "set": None,
                     "confirm": None, "batch_id": None, "image": None}
@@ -1854,7 +1855,8 @@ def run_query(session: Session, user_id: int, pipeline: str, confirm: str | None
     if queued_feedback:
         ctx.out.append(f"queued_owner_feedback ({len(queued_feedback)}, ack via runs ack_feedback):")
         for fb in queued_feedback:
-            ctx.out.append(f"  id={fb['id']} targets={','.join(fb['targets'])} body={fb['body']!r}")
+            ctx_str = f" context={fb['context_ref']}" if fb.get("context_ref") else ""
+            ctx.out.append(f"  id={fb['id']} targets={','.join(fb['targets'])}{ctx_str} body={fb['body']!r}")
     session.commit()
     return {"text": _render(ctx, trace), "n": len(ctx.ids), "stages": trace, "spent_usd": round(ctx.spent, 6),
             "rows": ctx.rows, "set": ctx.saved, "confirm": ctx.confirm_out, "batch_id": ctx.batch_id,
