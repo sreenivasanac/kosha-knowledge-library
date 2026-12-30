@@ -4,7 +4,7 @@ the rows, commit, and shape the answers. What comes in here is the owner's hand
 (source "human"); agents write through MCP."""
 from collections import defaultdict
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -12,10 +12,11 @@ from sqlalchemy.orm import Session
 from kosha import runs, trace_store
 from kosha import taxonomy_service as taxonomy
 from kosha.api.items import get_item
-from kosha.auth import current_user
+from kosha.auth import current_user, session_user
+from kosha.config import get_settings
 from kosha.db import get_session, lock_tree
 from kosha.items_query import state_condition
-from kosha.models import Category, FacetValue, HumanDecision, IntentQuestion, Item, ItemCategory, ItemFacet, OrganizationRun, User
+from kosha.models import Category, FacetValue, HumanDecision, IntentQuestion, Item, ItemCategory, ItemFacet, MapCoord, OrganizationRun, User
 from kosha.schemas import (
     BulkOut,
     CategoryIn,
@@ -27,7 +28,10 @@ from kosha.schemas import (
     FacetPatch,
     FacetValueIn,
     FilingIn,
+    GateDecisionIn,
+    OwnerFeedbackIn,
     ReviewIn,
+    RunControlIn,
     RunSwitch,
     TaxonomyOut,
 )
@@ -290,10 +294,65 @@ def run_trace(run_id: int, user: User = Depends(current_user), session: Session 
 
 
 @router.post("/runs/{run_id}/promote")
-def promote(run_id: int, body: RunSwitch, user: User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+def promote(run_id: int, body: RunSwitch, request: Request, user: User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
     """Without `confirm`: what would change, and a `confirm_token`. With it: the
     run becomes the library. 409 when anything changed since the preview."""
-    return runs.promote(session, user.id, taxonomy.get_run(session, user.id, run_id), body.confirm)
+    target = taxonomy.get_run(session, user.id, run_id)
+    if target.gated and (request.headers.get("authorization", "").lower().startswith("bearer ") or not request.session.get("uid")):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Gated runs can only be promoted from an authenticated web session in Kosha /proposed")
+    return runs.promote(session, user.id, target, body.confirm)
+
+
+@router.get("/runs/{run_id}/live")
+def run_live(run_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    """Live cockpit state for /runs/:id (control_state, active_gate, milestones, feedback, maps, prompt preview)."""
+    return runs.live_state(session, user.id, taxonomy.get_run(session, user.id, run_id))
+
+
+@router.post("/runs/{run_id}/control")
+def run_control(run_id: int, body: RunControlIn, user: User = Depends(session_user), session: Session = Depends(get_session)) -> dict:
+    """Web-session-only Pause / Resume / Stop control."""
+    return runs.set_control_state(session, user.id, taxonomy.get_run(session, user.id, run_id), body.action)
+
+
+@router.post("/runs/{run_id}/gates/{gate}/decide")
+def run_gate_decide(run_id: int, gate: str, body: GateDecisionIn, user: User = Depends(session_user), session: Session = Depends(get_session)) -> dict:
+    """Web-session-only Gate 1-4 approval or revision request bound to current digests."""
+    return runs.decide_gate(
+        session, user.id, taxonomy.get_run(session, user.id, run_id), gate,
+        decision=body.decision, body=body.body, targets=body.targets,
+    )
+
+
+@router.post("/runs/{run_id}/feedback", status_code=status.HTTP_201_CREATED)
+def run_feedback(run_id: int, body: OwnerFeedbackIn, user: User = Depends(session_user), session: Session = Depends(get_session)) -> dict:
+    """Web-session-only Steer composer note or inline item/folder comment."""
+    return runs.add_feedback(
+        session, user.id, taxonomy.get_run(session, user.id, run_id), body.body,
+        targets=body.targets, context_ref=body.context_ref,
+    )
+
+
+@router.get("/runs/{run_id}/maps/{filename}")
+def run_map_file(run_id: int, filename: str, user: User = Depends(current_user), session: Session = Depends(get_session)):
+    """Serve a durable map PNG, overlay PNG, or interactive HTML explorer for an authenticated owner."""
+    taxonomy.get_run(session, user.id, run_id)
+    if "/" in filename or "\\" in filename or ".." in filename:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid map filename")
+    map_id = filename.removesuffix("_overlay.png").removesuffix(".png").removesuffix(".html")
+    row = session.get(MapCoord, map_id)
+    if row is None or row.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such map")
+    maps_dir = (get_settings().kosha_trace_dir / "maps").resolve()
+    target = (maps_dir / filename).resolve()
+    if not str(target).startswith(str(maps_dir)) or not target.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Map artifact not found")
+    if filename.endswith(".html"):
+        return FileResponse(target, media_type="text/html", headers={
+            "Content-Security-Policy": "sandbox allow-scripts; frame-ancestors 'none'",
+            "Cache-Control": "no-store",
+        })
+    return FileResponse(target, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 @router.post("/runs/{run_id}/review")

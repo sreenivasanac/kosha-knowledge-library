@@ -87,6 +87,58 @@ export interface ItemDiff {
   /** Every category it had in the library and has no more. */
   lost: { path: string[]; stable_id: string | null }[];
 }
+export type FeedbackTarget = 'ade_steer' | 'smriti_memory' | 'playbook';
+export interface OwnerFeedbackRow {
+  id: number;
+  run_id: number;
+  revision: number;
+  body: string;
+  targets: FeedbackTarget[];
+  context_ref: { kind?: string; id?: string | number; label?: string; decision?: string } | null;
+  status: 'queued' | 'acknowledged';
+  receipts: Record<string, string>;
+  created_at: string;
+  acknowledged_at: string | null;
+}
+export interface RunLiveState {
+  run: number;
+  name: string;
+  strategy: string;
+  status: string;
+  items: number;
+  placed: number;
+  coverage: number;
+  unplaced: number;
+  unscored: number;
+  doubtful: number;
+  categories: number;
+  spend_usd: number;
+  budget_usd: number | null;
+  minutes: number;
+  control_state: 'running' | 'pause_requested' | 'pausing' | 'paused' | 'stop_requested' | 'stopped' | 'awaiting_gate';
+  active_gate: string | null;
+  gated: boolean;
+  last_agent_seen_at: string | null;
+  agent_idle: boolean;
+  approved_digests: Record<string, { taxonomy_digest?: string; approved_at?: string }>;
+  phase_summary: { at: string; phase: string; kind: string; summary: string; metrics?: Record<string, unknown> }[];
+  feedback: OwnerFeedbackRow[];
+  maps: { map_id: string; embedding_rev: string; points: number; created_at: string; png_url: string | null; overlay_png_url: string | null; html_url: string | null }[];
+  latest_prompt_preview: {
+    hash: string;
+    provider: string;
+    model: string;
+    kind: string;
+    option_count: number;
+    total_bytes: number;
+    estimated_tokens: number;
+    est_usd: number;
+    uncached_usd: number;
+    excerpt: string;
+    wire_name_warnings: string[];
+  } | null;
+  has_trace: boolean;
+}
 export interface Run {
   id: number;
   name: string;
@@ -100,6 +152,9 @@ export interface Run {
   spend_usd: number;
   /** The agent's steps were recorded, so there is a page to open. */
   has_trace: boolean;
+  control_state?: string;
+  active_gate?: string | null;
+  gated?: boolean;
 }
 export interface PromotePreview {
   confirm_token: string;
@@ -125,12 +180,18 @@ export interface Question {
   answer_text: string | null;
   /** Labels. */
   selected_options: string[];
+  targets?: FeedbackTarget[];
   applied_rule: string | null;
   answered_at: string | null;
 }
 
 export const taxonomyQuery = (runId?: number) => ({ queryKey: ['taxonomy', runId ?? 'active'], queryFn: () => api<Taxonomy>(`/api/taxonomy${runId ? `?run_id=${runId}` : ''}`) });
 export const runsQuery = { queryKey: ['runs'], queryFn: () => api<Run[]>('/api/runs') };
+export const runLiveQuery = (runId: number) => ({
+  queryKey: ['run-live', runId],
+  queryFn: () => api<RunLiveState>(`/api/runs/${runId}/live`),
+  refetchInterval: 3000,
+});
 export type QuestionStatus = Question['status'];
 export interface QuestionList {
   questions: Question[];

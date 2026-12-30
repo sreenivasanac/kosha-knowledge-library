@@ -303,11 +303,60 @@ class OrganizationRun(Base):
     corpus_rev: Mapped[str | None] = mapped_column(Text)
     spend_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default=text("0"))
     params: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    control_state: Mapped[str] = mapped_column(Text, server_default="running")  # running, pause_requested, pausing, paused, stop_requested, stopped, awaiting_gate
+    active_gate: Mapped[str | None] = mapped_column(Text)  # gate_1, gate_2, gate_3a, gate_3b, gate_4
+    gated: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    last_agent_seen_at: Mapped[datetime | None] = mapped_column(TZ)
+    approved_digests: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    phase_summary: Mapped[list] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     created_at: Mapped[datetime] = mapped_column(TZ, server_default=NOW)
     promoted_at: Mapped[datetime | None] = mapped_column(TZ)
     finished_at: Mapped[datetime | None] = mapped_column(TZ)
 
     __table_args__ = (UniqueConstraint("id", "user_id"),)
+
+
+class OwnerFeedback(Base):
+    """Append-only owner steer notes, gate feedback, and inline item/folder comments (v15.2).
+
+    Single source of truth (no duplicate steer_note column). Returned to MCP agents while ``queued``
+    and marked ``acknowledged`` only when the agent explicitly acks by ID with per-destination receipts.
+    """
+
+    __tablename__ = "owner_feedback"
+    id: Mapped[int] = _pk()
+    user_id: Mapped[int] = _user(index=False)
+    run_id: Mapped[int] = _big()
+    revision: Mapped[int] = mapped_column(Integer, server_default=text("1"))
+    body: Mapped[str] = mapped_column(Text)
+    targets: Mapped[list] = mapped_column(JSONB, server_default=text("""'["ade_steer"]'::jsonb"""))
+    context_ref: Mapped[dict | None] = mapped_column(JSONB)
+    status: Mapped[str] = mapped_column(Text, server_default="queued")  # queued, acknowledged
+    receipts: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = mapped_column(TZ, server_default=NOW)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(TZ)
+
+    __table_args__ = (
+        ForeignKeyConstraint(["run_id", "user_id"], ["organization_runs.id", "organization_runs.user_id"], ondelete="CASCADE"),
+        Index("ix_owner_feedback_run_status", "run_id", "status", "id"),
+    )
+
+
+class MapCoord(Base):
+    """Cached 2-D UMAP coordinates & projection metadata per embedding version (v15.2)."""
+
+    __tablename__ = "map_coords"
+    map_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[int] = _user()
+    run_id: Mapped[int | None] = mapped_column(BigInteger)
+    embedding_rev: Mapped[str] = mapped_column(Text)
+    params: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    coords: Mapped[list] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))  # [[item_id, x, y, gid], ...]
+    created_at: Mapped[datetime] = mapped_column(TZ, server_default=NOW)
+
+    __table_args__ = (
+        Index("ix_map_coords_user_rev", "user_id", "embedding_rev"),
+    )
 
 
 class UserActiveRun(Base):
@@ -515,6 +564,7 @@ class IntentQuestion(Base):
     status: Mapped[str] = mapped_column(Text, server_default="open")  # open, answered, skipped
     answer_text: Mapped[str | None] = mapped_column(Text)
     selected_options: Mapped[list] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))  # labels
+    targets: Mapped[list] = mapped_column(JSONB, server_default=text("""'["ade_steer"]'::jsonb"""))
     applied_rule: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(TZ, server_default=NOW)
     answered_at: Mapped[datetime | None] = mapped_column(TZ)
@@ -560,6 +610,7 @@ class ResultSet(Base):
     __tablename__ = "result_sets"
     id: Mapped[int] = _pk()
     user_id: Mapped[int] = _user()
+    run_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
     name: Mapped[str] = mapped_column(Text)
     query: Mapped[str | None] = mapped_column(Text)
     item_ids: Mapped[list[int]] = mapped_column(ARRAY(BigInteger), server_default=text("'{}'"))

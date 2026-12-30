@@ -527,13 +527,19 @@ def test_score_labels_choice_saves_needs_new_folder_on_dry_run_and_apply(session
     assert custom is not None and custom.item_ids == [item_id]
     assert session.scalar(select(func.count()).select_from(ItemCategory).where(ItemCategory.item_id == item_id)) == 0
 
-    # A subsequent choice run that finds no misfits clears the stale saved set, while noul and facet-only runs leave it alone.
+    # Batch accumulation (v15.2): scoring a DIFFERENT item (rag[0]) preserves item_id in @needs_new_folder;
+    # re-scoring item_id itself once it fits clears it from @needs_new_folder.
     fake.answer = orig
     q(session, user, f"where id:{lib['rag'][0]} | score_labels kind noul targets categories")
     assert session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder")).item_ids == [item_id]
     q(session, user, f"where id:{lib['rag'][0]} | score_labels kind choice targets facets")
     assert session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder")).item_ids == [item_id]
     q(session, user, f"where id:{lib['rag'][0]} | score_labels kind choice targets categories")
+    assert session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder")).item_ids == [item_id]
+    # Updating item_id's text so it now matches Robots clears it from @needs_new_folder on re-score
+    session.execute(Item.__table__.update().where(Item.id == item_id).values(body="Detailed guide on humanoid robotics and actuator control"))
+    session.commit()
+    q(session, user, f"where id:{item_id} | score_labels kind choice targets categories")
     assert session.scalar(select(ResultSet).where(ResultSet.user_id == user.id, ResultSet.name == "needs_new_folder")).item_ids == []
 
 
@@ -925,7 +931,8 @@ def test_run_budget_is_never_none_and_never_over_the_owners_maximum(session, use
     assert q(session, user, 'where from:bob | jev "Is this about robots?"', run_id=plain.id)["n"] == N_ROBOT  # was a TypeError
     greedy.params = {"name": "old row", "budget_usd": None}  # a run started before the fix
     session.commit()
-    assert "/$0.50" in q(session, user, 'where from:cy | jev "Is this about cooking?"', run_id=greedy.id)["text"]
+    expected_budget = f"/${DEFAULT_SETTINGS['jev_run_budget_usd']:.2f}"
+    assert expected_budget in q(session, user, 'where from:cy | jev "Is this about cooking?"', run_id=greedy.id)["text"]
     # the per-call budget holds inside a run too
     monkeypatch.setitem(DEFAULT_SETTINGS, "jev_run_budget_usd", 0.000001)
     asked = fake.asked

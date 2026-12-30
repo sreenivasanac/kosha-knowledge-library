@@ -12,7 +12,7 @@ import logging
 import threading
 from pathlib import Path
 
-from constella.trace import RunTrace
+from constella.trace import RunTrace, write_retrospective_bundle
 
 from kosha.config import get_settings
 
@@ -25,15 +25,42 @@ def _name(run_id: int) -> str:
     return f"run-{run_id}"
 
 
+def artifact_dir(run_id: int) -> Path:
+    folder = Path(get_settings().kosha_trace_dir) / _name(run_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _ensure_open(run_id: int) -> RunTrace:
+    if run_id not in _open:
+        _open[run_id] = RunTrace(get_settings().kosha_trace_dir, _name(run_id))
+    return _open[run_id]
+
+
 def step(run_id: int, tool: str, reason: str, **details) -> None:
     """Record one step (see RunTrace.step for `counts`, `params`, `item_ids`, `spend`, `snippets`)."""
     try:
         with _lock:
-            if run_id not in _open:
-                _open[run_id] = RunTrace(get_settings().kosha_trace_dir, _name(run_id))
-            _open[run_id].step(tool, reason, **details)
+            _ensure_open(run_id).step(tool, reason, **details)
     except Exception:  # whatever went wrong, the paid work this describes is already saved
         log.exception("trace of run %s", run_id)
+
+
+def milestone(run_id: int, phase: str, summary: str, *, metrics: dict | None = None) -> None:
+    """Record a Tier-1 Executive Narrative milestone on the run's trace."""
+    try:
+        with _lock:
+            _ensure_open(run_id).milestone(phase, summary, metrics=metrics)
+    except Exception:
+        log.exception("milestone trace of run %s", run_id)
+
+
+def retrospective_bundle(run_id: int, extra_sections: dict[str, str] | None = None) -> Path:
+    """Write a compact retrospective_bundle.md (~8-15k tokens) for Opus 5.6 whole-run meta-review."""
+    folder = artifact_dir(run_id)
+    out = folder / "retrospective_bundle.md"
+    write_retrospective_bundle(folder / "trace.jsonl", out, extra_sections=extra_sections)
+    return out
 
 
 def close(run_id: int) -> None:

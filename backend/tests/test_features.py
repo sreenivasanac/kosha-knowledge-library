@@ -456,7 +456,7 @@ def test_spend(client, session, user):
                                  {"provider": "openai", "usd": 1.06, "capped_usd": 0.06, "calls": 3},
                                  {"provider": "voyage", "usd": 0.3, "capped_usd": 0.3, "calls": 1}]
     assert {c["name"]: (c["cap_usd"], c["spent_usd"]) for c in body["caps"]} == {
-        "x": (3.0, 0.0), "jev": (5.0, 0.02), "llm": (5.0, 0.06), "voyage": (5.0, 0.3)}
+        "x": (3.0, 0.0), "jev": (25.0, 0.02), "llm": (5.0, 0.06), "voyage": (5.0, 0.3)}
     # What the caps leave out is listed, so the two sets of numbers add up.
     assert [(u["provider"], u["operation"], u["usd"]) for u in body["uncapped"]] == [("openai", "experiment", 1.0)]
     assert all(c["counts"] for c in body["caps"]) and body["note"]

@@ -26,7 +26,8 @@ def find(session: Session, user_id: int, question_id: int) -> IntentQuestion:
     return row
 
 
-def answer(row: IntentQuestion, text: str | None, selected: list[str], rule: str | None = None) -> None:
+def answer(row: IntentQuestion, text: str | None, selected: list[str], rule: str | None = None,
+           targets: list[str] | None = None) -> None:
     """A choice, a note, or both. An answered question can be answered again; the last answer holds."""
     text = (text or "").strip() or None
     labels = [o["label"] for o in row.options]
@@ -37,6 +38,8 @@ def answer(row: IntentQuestion, text: str | None, selected: list[str], rule: str
     if not text and not selected:
         raise ValueError("Pick an option or write an answer")
     row.answer_text, row.selected_options, row.applied_rule = text, selected, rule
+    if targets is not None:
+        row.targets = list(dict.fromkeys(targets)) or ["ade_steer"]
     row.status, row.answered_at = "answered", datetime.now(UTC)
 
 
@@ -48,7 +51,8 @@ def out(session: Session, user: User, rows: list[IntentQuestion]) -> list[dict]:
         ResultSet.user_id == user.id, ResultSet.name.in_([r.parked_set_name for r in rows if r.parked_set_name]))).all())
     return [{"id": r.id, "run_id": r.run_id, "question": r.question, "context_summary": r.context_summary, "kind": r.kind, "options": r.options,
              "sample_items": [cards[i] for i in r.sample_item_ids if i in cards], "parked_count": parked.get(r.parked_set_name, 0),
-             "status": r.status, "answer_text": r.answer_text, "selected_options": r.selected_options, "applied_rule": r.applied_rule,
+             "status": r.status, "answer_text": r.answer_text, "selected_options": r.selected_options,
+             "targets": list(r.targets or ["ade_steer"]), "applied_rule": r.applied_rule,
              "created_at": r.created_at, "answered_at": r.answered_at} for r in rows]
 
 
@@ -70,7 +74,7 @@ def questions(status: Literal["open", "answered", "skipped", "all"] = "open", us
 def answer_question(question_id: int, body: AnswerIn, user: User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
     row = find(session, user.id, question_id)
     try:
-        answer(row, body.answer_text, body.selected_options, body.applied_rule)
+        answer(row, body.answer_text, body.selected_options, body.applied_rule, body.targets)
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
     session.commit()

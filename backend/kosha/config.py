@@ -78,7 +78,7 @@ CONFIRM_TTL_S = 600
 # evidence are Constella's `scoring_text`.
 SCORING_TOTAL_CHARS = 2000  # about 500 tokens; longer adds nothing (measured)
 SCORING_MIN_CHARS = 20  # less text than this cannot be judged: the item is skipped and counted
-DEFAULT_DECIDER = "fastino"
+DEFAULT_DECIDER = "typesafe"  # Run 4 default per v15.2 LD-40 ($0.042/1M)
 DECIDERS = ("fastino", "gemini", "typesafe", "openai")  # Constella's provider names; also key names in kosha/keys.py
 # Shown to the owner and to agents as text. It is a file on the owner's computer: the server never expands or reads it.
 LOCAL_SMRITI_PROFILE_PATH = "~/.local/share/smriti-memory/profile.md"
@@ -111,11 +111,11 @@ DEFAULT_SETTINGS: dict = {
     "page_size": DEFAULT_PAGE_SIZE,
     # Jev (kosha/jev.py): the most one pipeline call may spend (also a label
     # run's budget when none is given), and the most all Jev calls may spend
-    # in a calendar month.
-    "jev_run_budget_usd": 0.50,
+    # in a calendar month. Raised in v15.2 to accommodate full-corpus TypeSafe A/B/C/D.
+    "jev_run_budget_usd": 5.00,
     # The most a label run may spend in total, whatever budget the agent asks for when it starts the run.
-    "jev_run_max_budget_usd": 2.0,
-    "jev_monthly_budget_usd": 5.0,
+    "jev_run_max_budget_usd": 15.0,
+    "jev_monthly_budget_usd": 25.0,
     # LLM layer (kosha/llm.py). Model ids are LiteLLM names ("provider/model").
     # Chosen from OpenAI's line-up and price list as of 21 Nov 2026; the Ask
     # default follows docs/experiments/ask_eval_2026-11-21.md.
