@@ -12,11 +12,12 @@ organization run: the active one, or the trial the caller names.
 """
 import base64
 import difflib
+import hashlib
 import math
 import random
 import re
 import statistics
-import tempfile
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -26,23 +27,24 @@ from pathlib import Path
 import numpy as np
 from constella import core
 from constella.core.groups import choose_k
-from constella.providers import Question
+from constella.providers import Question, get_cutoffs, preview_prompts
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
-from kosha import demo, jev, llm, trace_store
+from kosha import demo, jev, llm, runs, trace_store
 from kosha import taxonomy_service as taxonomy
 from kosha.config import CONFIRM_TTL_S, DECIDERS, DEFAULT_DECIDER, DEFAULT_SECONDARY_ACCEPT_CUTOFF, PIPELINE_MAX_CHARS, WRITE_DIRECT_MAX, get_settings
 from kosha.confirm import confirm_ok, confirm_token, digest_of
+from kosha.db import SessionLocal
 from kosha.items_query import DISPOSITIONS, STABLE_ORDER, disposition
-from kosha.models import Item, ItemEmbedding, OrganizationRun, ResultSet, SavedView
+from kosha.models import Item, ItemEmbedding, MapCoord, OrganizationRun, ResultSet, SavedView
 from kosha.pipeline import enrichment, writes
 from kosha.pipeline.parser import Stage, Tok, number, split
 from kosha.prefs import load_settings
 from kosha.search import engine
 from kosha.search.embeddings import DOC_MODEL, QUERY_MODEL, EmbeddingError, check_cap, embed_texts, query_vector, record_spend
 from kosha.search import rerank as reranking
-from kosha.search.text_sql import media_gists
+from kosha.search.text_sql import link_texts, media_gists
 from kosha.search.query import KEYS, SORT_KEYS, And, Not, Or, QueryError, Text, compile_filter, order_by, parse, to_string
 from kosha.summaries import item_text
 
@@ -62,14 +64,17 @@ TERMS_MIN_ITEMS = 3  # a stem in fewer items of the set than this is noise
 TERMS_WEIGHTS = "bc"  # body and quoted text/links: author names (A) would only repeat `count by author`
 TERMS_LIBRARY_TTL_S = 600
 GROUPS_DEFAULT_K = 12  # about 80 tokens a group, so 12 fit the response cap
-GROUPS_MAX_K = 40
+GROUPS_MAX_K = 200  # raised from 40 per v15.2 LD-35
 GROUP_CARD_FIELDS = ("author", "domain")  # counted on each group's card
+GROUP_CARDS_MAX_TOKENS = 5000  # dedicated cap for group_cards paging (DR-13)
+ASYNC_VIZ_THRESHOLD = 1000  # run full-corpus UMAP in background above this size (Cloudflare 120s safety)
 FULL_ITEMS = 3  # items `show full` and `explore` open when no number is given
 FULL_MAX_TOKENS = 8000  # the response cap when items are read in full
 DESCRIBE_MAX_USD = 0.25  # what one `enrich describe` may spend unless `max` says less or more
 DESCRIBE_BATCH = 20  # items to a request
 NOTE_MAX_CHARS = 300  # of the agent's own one-line note on an item
-SHORTLIST_LABELS = 8  # Jev's best label was among the 8 nearest for 96.6% of items (Constella v4)
+SHORTLIST_LABELS = 18  # widened from 8 per v15.2 LD-40 (override with `shortlist N|all`)
+SCORE_ROUTINGS = ("flat", "coarse_to_fine", "hybrid")
 ANSWER_BANDS = (0.2, 0.5, 0.8, 0.9)
 COUNT_DIMS = ("author", "domain", "category", "facet", "state", "origin", "folder", "month", "year", "source", "type", "lang")
 CRITERION_VECTORS_MAX = 5000
@@ -274,7 +279,8 @@ def _load_set(ctx: Ctx, name: str, pos: int) -> ResultSet:
             (ResultSet.expires_at.is_(None)) | (ResultSet.expires_at > func.now())))
     if row is None:
         raise QueryError(f"No result set named @{name} (sets expire {SET_TTL.days} days after last use)", pos)
-    row.expires_at = datetime.now(UTC) + SET_TTL
+    if not row.name.startswith("needs_you"):
+        row.expires_at = datetime.now(UTC) + SET_TTL
     return row
 
 
@@ -286,13 +292,16 @@ def _live(ctx: Ctx, ids: list[int]) -> list[int]:
 
 def save_set(ctx: Ctx, name: str, ids: list[int]) -> None:
     now = datetime.now(UTC)
-    ctx.session.execute(delete(ResultSet).where(ResultSet.user_id == ctx.user_id, ResultSet.expires_at < now))
+    ctx.session.execute(delete(ResultSet).where(ResultSet.user_id == ctx.user_id, ResultSet.expires_at.is_not(None), ResultSet.expires_at < now))
     row = ctx.session.scalar(select(ResultSet).where(ResultSet.user_id == ctx.user_id, ResultSet.name == name))
     if row is None:
         row = ResultSet(user_id=ctx.user_id, name=name)
         ctx.session.add(row)
     inside = set(ids)
-    row.query, row.item_ids, row.expires_at = ctx.text, list(ids), now + SET_TTL
+    # Open @needs_you* waiting sets are exempt from 7-day expiry (v15.2 LD-39)
+    expires = None if name.startswith("needs_you") else now + SET_TTL
+    row.run_id = ctx.run.id if ctx.run is not None else None
+    row.query, row.item_ids, row.expires_at = ctx.text, list(ids), expires
     row.scores = [ctx.scores.get(i, 0.0) for i in ids] if ctx.scores else None
     row.answers = {alias: {str(i): v for i, v in values.items() if i in inside} for alias, values in ctx.answers.items()} or None
 
@@ -665,11 +674,13 @@ def _embed_criteria(ctx: Ctx, criteria: list[core.Criterion]) -> np.ndarray:
     return np.array([found[t] for t in texts], dtype=np.float32)
 
 
-def _score(ctx: Ctx, stage: Stage, items: list, tree: taxonomy.Loaded, criteria: list, wanted: dict, kind: str, client) -> tuple | None:
+def _score(ctx: Ctx, stage: Stage, items: list, tree: taxonomy.Loaded, criteria: list, wanted: dict, kind: str, client,
+           routing: str = "flat") -> tuple | None:
     """Ask about each item's candidates. Returns (constella's ScoreRun, note), or None when it stopped for a confirm token."""
     if kind != "score":
         return _pay(ctx, stage, lambda: jev.estimate_score(ctx.user_id, items, tree.core, kind=kind, shortlist=wanted, client=client),
                     lambda est: jev.score(ctx.session, ctx.user_id, items, tree.core, "score_labels", kind=kind, shortlist=wanted,
+                                          routing=None if routing == "flat" else routing,
                                           run=ctx.run, client=client, expected=est))
     # Constella's scoring round asks yes/no or "which one"; a graded fit goes through the same cache and the same request layout.
     named = {c.target_stable_id: Question("score", f'How well does this item fit "{c.path_or_slug}"? Definition: {c.description}',
@@ -688,10 +699,11 @@ def _score(ctx: Ctx, stage: Stage, items: list, tree: taxonomy.Loaded, criteria:
 
 
 def _save_gap_set(ctx: Ctx, name: str, read: list[int], new_ids: list[int]) -> None:
-    """Save items flagged as needing a new folder, preserving any existing members of the same set that were not answered in full."""
+    """Save items flagged as needing a new folder, accumulating across 1,000-item batches (keeping prior batches' hits
+    that were not answered in this batch)."""
     existing = ctx.session.scalar(select(ResultSet.item_ids).where(ResultSet.user_id == ctx.user_id, ResultSet.name == name)) or []
-    in_scope, answered = set(ctx.ids), set(read)
-    kept = list(dict.fromkeys([*new_ids, *(i for i in existing if i in in_scope and i not in answered)]))
+    answered = set(read)
+    kept = list(dict.fromkeys([*new_ids, *(i for i in existing if i not in answered)]))
     save_set(ctx, name, kept)
 
 
@@ -699,13 +711,19 @@ def s_score_labels(ctx: Ctx, stage: Stage):
     """One classification round over the run's categories and facets. The
     answers come from the cache or the provider; `core.assign` then turns them
     into a filing, with everything the owner, an agent or an import filed kept.
-    The report is what `apply` would write, because both run the same code."""
+    Supports `preview` ($0 artifact-backed wire prompt manifest), `max_per_root N`,
+    and `routing flat|coarse_to_fine|hybrid`."""
     toks = stage.toks()
     apply = bool(toks) and toks[-1].text.lower() == "apply" and not toks[-1].quoted
-    opts = _options(stage, toks[:-1] if apply else toks, {
+    preview_only = bool(toks) and not apply and toks[-1].text.lower() == "preview" and not toks[-1].quoted
+    opt_toks = toks[:-1] if (apply or preview_only) else toks
+    opts = _options(stage, opt_toks, {
         ">=": _threshold, "scope": lambda t: t, "targets": _one_of("categories", "facets", "all"), "shortlist": _shortlist_size,
+        "max_per_root": _top, "routing": _one_of(*SCORE_ROUTINGS),
         "kind": _one_of(*SCORE_KINDS), "provider": _one_of(*DECIDERS), "new_as": _name})
-    accept, kind = opts.get(">=", jev.DEFAULT_THRESHOLD), opts.get("kind", "noul")
+    kind = opts.get("kind", "noul")
+    provider = opts.get("provider", DEFAULT_DECIDER)
+    routing = opts.get("routing", "flat")
     new_set_name = _scoped(ctx, opts.get("new_as", "needs_new_folder"))
     tree, within = ctx.tree(), None
     if "scope" in opts:
@@ -714,13 +732,28 @@ def s_score_labels(ctx: Ctx, stage: Stage):
             raise QueryError(f"No category at {opts['scope'].text}", opts["scope"].pos)
         within = tree.branch(str(top.stable_id))
     targets = opts.get("targets", "categories" if within else "all")
+    if routing == "coarse_to_fine" and (within is not None or targets == "facets"):
+        raise QueryError("routing coarse_to_fine applies to full category trees (targets categories, without scope)", stage.pos)
     criteria = tree.core.to_criteria("scorable" if targets == "all" else targets, within if targets != "facets" else None)
     if not criteria:
         raise QueryError("Nothing to score against: this run has no category or facet that may be asked about. Create some first.", stage.pos)
+    categories = [c for c in criteria if c.kind == "category"]
+    # Calibrated per-provider/mode/size cutoffs (decoupled from 0.85 in choice mode)
+    profile = get_cutoffs(provider, "choice" if kind == "choice" else "noul", len(categories))
+    accept = opts.get(">=", profile.accept)
+    secondary_accept = profile.secondary_accept if kind == "choice" else max(accept, DEFAULT_SECONDARY_ACCEPT_CUTOFF)
+
+    if apply and ctx.run is not None and not runs.gate_approved_for_apply(ctx.session, ctx.run):
+        raise QueryError(
+            f"Run {ctx.run.id} is gated=true: bulk `score_labels ... apply` requires Gate 3a or Gate 3b approval "
+            f"for the current taxonomy in Kosha /runs/{ctx.run.id} (web session only).",
+            stage.pos,
+        )
+
     items = jev.scored_items(ctx.session, ctx.user_id, ctx.ids)
     thin, no_vector = len(ctx.ids) - len(items), 0
-    categories = [c for c in criteria if c.kind == "category"]
     size = opts.get("shortlist", SHORTLIST_LABELS)
+    max_per_root = opts.get("max_per_root")
     if size is None or size >= len(categories):
         wanted = {i.id: [c.target_stable_id for c in criteria] for i in items}
     else:
@@ -729,19 +762,62 @@ def s_score_labels(ctx: Ctx, stage: Stage):
         held = set(map(str, ids))
         items = [i for i in items if i.id in held]
         try:
-            near = core.shortlist_criteria([str(i) for i in ids], vectors, categories, _embed_criteria(ctx, categories), size) if ids else {}
+            near = core.shortlist_criteria(
+                [str(i) for i in ids], vectors, categories, _embed_criteria(ctx, categories), size,
+                taxonomy=tree.core if max_per_root else None, max_per_root=max_per_root,
+            ) if ids else {}
         except EmbeddingError as exc:
             raise QueryError(f"score_labels cannot embed the category descriptions: {exc}. `shortlist all` needs no embeddings.", stage.pos) from None
         values = [c.target_stable_id for c in criteria if c.kind == "facet_value"]
         wanted = {i: [*sids, *values] for i, sids in near.items()}
     if not items:
-        if kind == "choice" and categories:
+        if kind == "choice" and categories and not preview_only:
             _save_gap_set(ctx, new_set_name, [], [])
         ctx.out.append("score_labels: no item in the set has enough text" + (" and an embedding (jobs: embed)" if no_vector else ""))
         return None
     try:
-        client = jev.get_client(opts.get("provider", DEFAULT_DECIDER))
-        asked = _score(ctx, stage, items, tree, criteria, wanted, kind, client)
+        client = jev.get_client(provider)
+    except jev.cj.JevError as exc:
+        raise ServiceUnavailable(f"score_labels: {exc}", stage.pos) from None
+
+    if preview_only:
+        prev = preview_prompts(client, items, tree.core, shortlist=wanted, kind="choice" if kind == "choice" else "noul", max_items=3)
+        est = jev.estimate_score(ctx.user_id, items, tree.core, kind="choice" if kind == "choice" else "noul", shortlist=wanted, client=client)
+        artifact_path = None
+        if ctx.run is not None:
+            artifact_path = trace_store.artifact_dir(ctx.run.id) / f"prompt_preview_{prev.manifest_hash[:12]}.json"
+            artifact_path.write_text(prev.manifest_json, encoding="utf-8")
+            ctx.run.params = {
+                **(ctx.run.params or {}),
+                "latest_prompt_hash": prev.manifest_hash,
+                "latest_prompt_preview": {
+                    "hash": prev.manifest_hash,
+                    "provider": prev.provider,
+                    "model": prev.model,
+                    "kind": prev.kind,
+                    "option_count": prev.option_count,
+                    "total_bytes": prev.total_bytes,
+                    "estimated_tokens": prev.estimated_tokens,
+                    "est_usd": round(est.usd, 6),
+                    "uncached_usd": round(est.uncached_usd, 6),
+                    "excerpt": prev.excerpt,
+                    "wire_name_warnings": list(prev.wire_name_warnings),
+                },
+            }
+        ctx.out.append(
+            f"prompt_preview ($0.00): provider={prev.provider} model={prev.model} kind={prev.kind} "
+            f"options={prev.option_count} hash={prev.manifest_hash[:16]} bytes={prev.total_bytes} "
+            f"est_tokens={prev.estimated_tokens} full_set_est=${est.usd:.4f} (uncached=${est.uncached_usd:.4f})"
+        )
+        if artifact_path is not None:
+            ctx.out.append(f"  artifact: {artifact_path.name}")
+        for w in prev.wire_name_warnings[:5]:
+            ctx.out.append(f"  wire_name_warning: {w}")
+        ctx.out.append(f"  excerpt:\n{prev.excerpt}")
+        return f"preview hash={prev.manifest_hash[:12]}"
+
+    try:
+        asked = _score(ctx, stage, items, tree, criteria, wanted, kind, client, routing=routing)
     except jev.cj.JevError as exc:
         raise ServiceUnavailable(f"score_labels: {exc}", stage.pos) from None
     except ValueError as exc:  # e.g. more categories than one "which one?" question can hold
@@ -753,6 +829,17 @@ def s_score_labels(ctx: Ctx, stage: Stage):
     read = [int(i.id) for i in items if i.id not in {*scored.failed_ids, *scored.withheld_ids}]
 
     taxonomy.lock_tree(ctx.session, ctx.user_id)
+    if ctx.run is not None:
+        halt, _ = runs.check_control(ctx.session, ctx.user_id, ctx.run)
+        if halt:
+            ctx.halted = True
+            ctx.out.append(halt)
+            return "halted"
+        if apply and not runs.gate_approved_for_apply(ctx.session, ctx.run):
+            raise QueryError(
+                f"Run {ctx.run.id} taxonomy changed or gate approval was revoked before apply; re-approve Gate 3a/3b in Kosha /runs/{ctx.run.id}.",
+                stage.pos,
+            )
     before = taxonomy.snapshot(ctx.session, ctx.user_id, read, [ctx.run_id], evaluations=True)
     savepoint = ctx.session.begin_nested()
     tree, covered = ctx.tree(), {c.target_stable_id for c in criteria}
@@ -760,8 +847,16 @@ def s_score_labels(ctx: Ctx, stage: Stage):
     for a in held.values():  # this round replaces the scorer's earlier word on what it covered
         a.categories = [m for m in a.categories if m.source != "classifier" or m.category_stable_id not in covered]
         a.facets = {slug: [m for m in ms if m.source != "classifier" or m.facet_value_stable_id not in covered] for slug, ms in a.facets.items()}
-    result = taxonomy.reconcile(ctx.session, tree, read, held, scored=scored.scores, choices=scored.choice_selections,
-                                hashes=scored.classification_hashes, accept=accept, secondary_accept=max(accept, DEFAULT_SECONDARY_ACCEPT_CUTOFF))
+    result = taxonomy.reconcile(
+        ctx.session, tree, read, held,
+        scored=scored.scores,
+        choices=scored.choice_selections,
+        hashes=scored.classification_hashes,
+        accept=accept,
+        secondary_accept=secondary_accept,
+        doubtful_below=profile.doubtful_below,
+        branch_mass_rollup=(kind == "choice"),
+    )
     found = core.diagnose({str(i): a for i, a in result.items()}, tree.core)
     new_ids = [int(i) for i in found["needs_new_category"]]
     _report(ctx, tree, result, criteria, accept, found=found)
@@ -924,21 +1019,88 @@ def s_terms(ctx: Ctx, stage: Stage):
 
 
 def _card_items(ctx: Ctx, ids: list[int]) -> list[core.Item]:
+    """Build Constella Items carrying media extracts and link titles separately so sample_line renders
+    independently truncated ``[author|domain] head150 ◇media100 →link70`` (DR-11)."""
     domains: dict[int, list[str]] = {}
     for item_id, domain in ctx.session.execute(text("SELECT DISTINCT item_id, domain FROM item_links WHERE item_id = ANY(:ids) AND domain IS NOT NULL"), {"ids": ids}):
         domains.setdefault(item_id, []).append(domain)
-    rows = ctx.session.execute(select(Item.id, Item.title, Item.body, Item.author_handle, Item.author_name).where(_in_set(ids)))
-    return [core.Item(id=str(i), text=item_text(title, body), meta={"author": f"@{handle}" if handle else name or "", "domain": domains.get(i, [])})
-            for i, title, body, handle, name in rows]
+    rows = ctx.session.execute(
+        text(f"""
+            SELECT i.id, i.title, i.body, i.author_handle, i.author_name,
+                   {media_gists()} AS media_gists,
+                   {link_texts()} AS link_texts
+            FROM items i WHERE i.id = ANY(:ids)
+        """),
+        {"ids": ids},
+    )
+    out = []
+    for r in rows:
+        meta: dict = {"author": f"@{r.author_handle}" if r.author_handle else r.author_name or "", "domain": domains.get(r.id, [])}
+        if r.media_gists:
+            meta["media"] = r.media_gists
+        if r.link_texts:
+            meta["link"] = r.link_texts
+        out.append(core.Item(id=str(r.id), title=r.title, text=r.body or "", meta=meta))
+    return out
+
+
+_viz_jobs: dict[str, dict] = {}  # map_id -> {"status": "running"|"done"|"failed", "error": ...}
+
+
+def _embedding_rev(ctx: Ctx, ids: list[int]) -> str:
+    rows = ctx.session.execute(
+        text("SELECT item_id, content_hash FROM item_embeddings WHERE model = :model AND item_id = ANY(:ids) ORDER BY item_id"),
+        {"model": DOC_MODEL, "ids": ids},
+    ).all()
+    h = hashlib.sha256()
+    for item_id, ch in rows:
+        h.update(f"{item_id}:{ch};".encode())
+    return h.hexdigest()[:16]
+
+
+def _persist_map(user_id: int, run_id: int | None, map_id: str, emb_rev: str, vectors, names: list[str], groups: list,
+                 prefix: str, snippets: dict[str, str]) -> Path:
+    from constella.viz import compute_map_coords, draw_interactive_map, draw_map
+
+    maps_dir = get_settings().kosha_trace_dir / "maps"
+    maps_dir.mkdir(parents=True, exist_ok=True)
+    gnames = {g.id: f"@{prefix}{g.id} ({g.size})" for g in groups}
+    coords = compute_map_coords(vectors, names, groups, names=gnames)
+    png_path = draw_map(None, names, groups, maps_dir / f"{map_id}.png", names=gnames, coords=coords)
+    html_path = draw_interactive_map(coords, maps_dir / f"{map_id}.html", snippets=snippets, map_id=map_id)
+    compact = [[int(item_id), round(float(pt[0]), 4), round(float(pt[1]), 4), int(gid)]
+               for item_id, pt, gid in zip(coords.ids, coords.xy, coords.group_ids)]
+    params = {
+        "prefix": prefix,
+        "group_sizes": {str(k): v for k, v in coords.group_sizes.items()},
+        "group_names": {str(k): v for k, v in coords.group_names.items()},
+        "png_path": str(png_path),
+        "html_path": str(html_path),
+    }
+    with SessionLocal() as s:
+        row = s.get(MapCoord, map_id)
+        if row is None:
+            row = MapCoord(map_id=map_id, user_id=user_id, run_id=run_id, embedding_rev=emb_rev, params=params, coords=compact)
+            s.add(row)
+        else:
+            row.params, row.coords, row.embedding_rev, row.run_id = params, compact, emb_rev, run_id
+        s.commit()
+    return png_path
 
 
 def s_groups(ctx: Ctx, stage: Stage):
     """Embedding groups (Constella `group`), each saved as a set and shown as a
-    card. A group is a way to select items, never a category: name it, then
-    check its items with jev. `viz` adds a map of the groups as a picture."""
+    card. For k > 20 returns a compact index table covering ALL groups (DR-13);
+    inspect media-rich cards selectively via ``group_cards @prefix 1..10``.
+    ``viz`` generates a coordinate-gridded PNG + interactive HTML explorer (async
+    background job above ASYNC_VIZ_THRESHOLD for Cloudflare 120s safety)."""
     toks = stage.toks()
-    viz = bool(toks) and toks[-1].text.lower() == "viz" and not toks[-1].quoted
-    toks = toks[:-1] if viz else toks
+    viz_async = False
+    viz = False
+    if toks and not toks[-1].quoted and toks[-1].text.lower() == "async" and len(toks) >= 2 and toks[-2].text.lower() == "viz":
+        viz, viz_async, toks = True, True, toks[:-2]
+    elif toks and not toks[-1].quoted and toks[-1].text.lower() == "viz":
+        viz, toks = True, toks[:-1]
     k = None
     if toks and toks[0].text.isdigit():
         k = number(toks.pop(0), int, 1)
@@ -952,6 +1114,12 @@ def s_groups(ctx: Ctx, stage: Stage):
     names = [str(i) for i in ids]
     # Numbered from 1, like the sets they are saved as.
     groups = [replace(g, id=g.id + 1) for g in core.group(vectors, names, k=k or min(GROUPS_DEFAULT_K, choose_k(len(ids))))]
+    # Clear stale @prefix<N> sets from an earlier regrouping with a higher k
+    old_sets = ctx.session.scalars(select(ResultSet).where(ResultSet.user_id == ctx.user_id, ResultSet.name.like(f"{prefix}%"))).all()
+    new_names = {f"{prefix}{g.id}" for g in groups}
+    for old in old_sets:
+        if re.fullmatch(rf"{re.escape(prefix)}\d+", old.name) and old.name not in new_names:
+            ctx.session.delete(old)
     for g in groups:
         save_set(ctx, f"{prefix}{g.id}", [int(i) for i in g.ids])
     criteria, criterion_vectors = [], None
@@ -965,28 +1133,260 @@ def s_groups(ctx: Ctx, stage: Stage):
     ctx.snippets = {s.id: s.line for c in cards for s in (*c.typical, *c.edge)}
     if len(ctx.ids) > len(ids):
         ctx.out.append(f"groups: {len(ctx.ids) - len(ids)} items without an embedding left out")
-    for line in core.render_cards(cards, RESPONSE_MAX_TOKENS - 200, prefix).split("\n"):
-        # Constella writes "g<prefix><n>"; here a group is a saved set, "@<prefix><n>".
-        head, closest, rest = line.partition("  closest=")
-        ctx.out.append((re.sub(rf"(^|=|,)g{re.escape(prefix)}(?=\d)", rf"\1@{prefix}", head) if re.match(rf"g{re.escape(prefix)}\d+  n=", line) else head) + closest + rest)
+    if len(groups) > 20:
+        # Compact index table covering ALL k groups (never silently drops smallest niche clusters)
+        ctx.max_tokens = max(ctx.max_tokens, 3500)
+        for line in core.render_group_index(cards, prefix).split("\n"):
+            ctx.out.append(re.sub(rf"^g{re.escape(prefix)}(?=\d)", f"@{prefix}", line))
+        ctx.out.append(f"Inspect media-rich samples with: group_cards @{prefix} 1..10")
+    else:
+        for line in core.render_cards(cards, RESPONSE_MAX_TOKENS - 200, prefix).split("\n"):
+            # Constella writes "g<prefix><n>"; here a group is a saved set, "@<prefix><n>".
+            head, closest, rest = line.partition("  closest=")
+            ctx.out.append((re.sub(rf"(^|=|,)g{re.escape(prefix)}(?=\d)", rf"\1@{prefix}", head) if re.match(rf"g{re.escape(prefix)}\d+  n=", line) else head) + closest + rest)
     if viz:
-        _draw(ctx, vectors, names, groups, prefix)
+        _draw(ctx, ids, vectors, names, groups, prefix, force_async=viz_async)
     return f"saved @{prefix}1..@{prefix}{len(groups)}"
 
 
-def _draw(ctx: Ctx, vectors, names: list[str], groups: list, prefix: str) -> None:
-    """The map as a PNG in the reply. Without one the groups still stand, and a line says why."""
-    from constella.viz import draw_map
-
-    with tempfile.TemporaryDirectory() as folder:
-        try:
-            path = draw_map(vectors, names, groups, Path(folder) / "map.png", {g.id: f"@{prefix}{g.id} ({g.size})" for g in groups})
-        except (ValueError, ImportError) as exc:
-            ctx.out.append(f"viz: no map ({exc})")
+def _draw(ctx: Ctx, ids: list[int], vectors, names: list[str], groups: list, prefix: str, *, force_async: bool = False) -> None:
+    """Persist 2-D UMAP map_coords + durable PNG & HTML explorer. Runs asynchronously above ASYNC_VIZ_THRESHOLD
+    to stay well under Cloudflare's 120s timeout."""
+    emb_rev = _embedding_rev(ctx, ids)
+    rid_part = f"r{ctx.run.id}" if ctx.run is not None else "r0"
+    map_id = f"m_{ctx.user_id}_{rid_part}_{emb_rev}_{prefix}_k{len(groups)}"
+    if force_async or len(names) > ASYNC_VIZ_THRESHOLD:
+        if _viz_jobs.get(map_id, {}).get("status") == "running":
+            ctx.out.append(f"viz: map_id={map_id} is already computing in background")
             return
-        ctx.image = base64.b64encode(path.read_bytes()).decode()
-    sampled = f" (sampled 2000 of {len(names)} items for map)" if len(names) > 2000 else ""
-    ctx.out.append(f"viz: one dot per item, coloured by group; only nearness within the map means something{sampled}")
+        _viz_jobs[map_id] = {"status": "running", "error": None}
+        vec_copy = np.array(vectors, copy=True)
+        snips_copy = dict(ctx.snippets)
+        uid, rid = ctx.user_id, (ctx.run.id if ctx.run else None)
+
+        def bg():
+            try:
+                _persist_map(uid, rid, map_id, emb_rev, vec_copy, list(names), list(groups), prefix, snips_copy)
+                _viz_jobs[map_id] = {"status": "done", "error": None}
+            except Exception as exc:
+                _viz_jobs[map_id] = {"status": "failed", "error": str(exc)}
+
+        threading.Thread(target=bg, name=f"kosha-viz-{map_id}", daemon=True).start()
+        ctx.out.append(f"viz: started async full-corpus UMAP job map_id={map_id} ({len(names)} items, rev={emb_rev}); "
+                       f"once ready, use map_region {map_id} ... or map_overlay {map_id} ...")
+        return
+
+    try:
+        png_path = _persist_map(ctx.user_id, ctx.run.id if ctx.run else None, map_id, emb_rev, vectors, names, groups, prefix, ctx.snippets)
+    except (ValueError, ImportError) as exc:
+        ctx.out.append(f"viz: no map ({exc})")
+        return
+    ctx.image = base64.b64encode(png_path.read_bytes()).decode()
+    ctx.out.append(f"viz: map_id={map_id} ({len(names)} items, gridded PNG + interactive HTML saved; use map_region {map_id} ... or map_overlay {map_id} ...)")
+
+
+def s_group_cards(ctx: Ctx, stage: Stage):
+    """Paged media-rich group cards: ``group_cards @prefix 1..10`` (8-10/page, ~5k token cap)."""
+    toks = stage.toks()
+    if not toks:
+        raise QueryError("group_cards needs @prefix and range: group_cards @f 1..10", stage.pos)
+    prefix = _scoped(ctx, toks[0].text.removeprefix("@"))
+    start, end = 1, 10
+    if len(toks) >= 2:
+        m = re.fullmatch(r"(\d+)(?:\.\.(\d+))?", toks[1].text)
+        if not m:
+            raise QueryError("group_cards range must be N or start..end (e.g. 1..10)", toks[1].pos)
+        start = int(m.group(1))
+        end = int(m.group(2)) if m.group(2) else start + 9
+    if start < 1 or end < start:
+        raise QueryError("group_cards range must satisfy 1 <= start <= end", stage.pos)
+
+    rows = ctx.session.scalars(
+        select(ResultSet).where(ResultSet.user_id == ctx.user_id, ResultSet.name.like(f"{prefix}%"))
+    ).all()
+    numbered: list[tuple[int, ResultSet]] = []
+    for r in rows:
+        m = re.fullmatch(rf"{re.escape(prefix)}(\d+)", r.name)
+        if m:
+            numbered.append((int(m.group(1)), r))
+    numbered.sort(key=lambda x: x[0])
+    if not numbered:
+        raise QueryError(f"No saved group sets with prefix @{prefix}", toks[0].pos)
+    picked = [(gid, r) for gid, r in numbered if start <= gid <= end]
+    if not picked:
+        raise QueryError(f"No groups in range {start}..{end} for @{prefix} (found 1..{numbered[-1][0]})", stage.pos)
+
+    all_ids = list(dict.fromkeys(i for _, r in picked for i in (r.item_ids or [])))
+    have_ids, vectors = _vectors(ctx, all_ids)
+    vec_map = {item_id: vectors[idx] for idx, item_id in enumerate(have_ids)}
+    rebuilt_groups = []
+    for gid, r in picked:
+        m_ids = [i for i in (r.item_ids or []) if i in vec_map]
+        if not m_ids:
+            continue
+        mat = np.stack([vec_map[i] for i in m_ids])
+        centroid = mat.mean(axis=0)
+        norm = np.linalg.norm(centroid)
+        if norm > 0:
+            centroid = centroid / norm
+        sims = mat @ centroid
+        central = [str(m_ids[int(k)]) for k in np.argsort(-sims, kind="stable")[:3]]
+        spread = [str(m_ids[int(k)]) for k in np.argsort(sims, kind="stable")[:2] if str(m_ids[int(k)]) not in central]
+        rebuilt_groups.append(core.Group(id=gid, ids=[str(i) for i in m_ids], size=len(r.item_ids or []),
+                                         centroid=centroid.astype(np.float32), cohesion=float(sims.mean()),
+                                         central=central, spread=spread))
+    ctx.max_tokens = GROUP_CARDS_MAX_TOKENS
+    cards = core.cards(_card_items(ctx, have_ids), rebuilt_groups, fields=GROUP_CARD_FIELDS)
+    ctx.ids = have_ids
+    ctx.out.append(f"Showing groups @{prefix}{start}..@{prefix}{end} of {len(numbered)}:")
+    for line in core.render_cards(cards, GROUP_CARDS_MAX_TOKENS - 200, prefix).split("\n"):
+        ctx.out.append(re.sub(rf"(^|=|,)g{re.escape(prefix)}(?=\d)", rf"\1@{prefix}", line))
+    return f"cards {len(rebuilt_groups)}"
+
+
+def _load_map(ctx: Ctx, map_id: str, pos: int) -> tuple[MapCoord, "MapData"]:
+    from constella.viz import MapData
+
+    row = ctx.session.get(MapCoord, map_id)
+    if row is None or row.user_id != ctx.user_id:
+        job = _viz_jobs.get(map_id)
+        if job and job.get("status") == "running":
+            raise QueryError(f"Map {map_id} is still computing in background; retry shortly", pos)
+        raise QueryError(f"No saved map {map_id!r}", pos)
+    raw = row.coords or []
+    ids = tuple(str(pt[0]) for pt in raw)
+    xy = np.array([[pt[1], pt[2]] for pt in raw], dtype=np.float32) if raw else np.zeros((0, 2), dtype=np.float32)
+    gids = tuple(int(pt[3]) for pt in raw)
+    params = row.params or {}
+    data = MapData(
+        ids=ids,
+        xy=xy,
+        group_ids=gids,
+        group_sizes={int(k): int(v) for k, v in (params.get("group_sizes") or {}).items()},
+        group_names={int(k): str(v) for k, v in (params.get("group_names") or {}).items()},
+    )
+    return row, data
+
+
+def s_map_region(ctx: Ctx, stage: Stage):
+    """Select items inside a 2-D box, circle, or polygon from a persisted map_id:
+    ``map_region <map_id> box <x1> <y1> <x2> <y2>``
+    ``map_region <map_id> circle <cx> <cy> <r>``
+    ``map_region <map_id> polygon <x1,y1;x2,y2;...>``
+    """
+    from constella.viz import map_region
+
+    toks = stage.toks()
+    if len(toks) < 3:
+        raise QueryError("map_region <map_id> box|circle|polygon ...", stage.pos)
+    map_id = toks[0].text
+    shape = toks[1].text.lower()
+    _, data = _load_map(ctx, map_id, toks[0].pos)
+    try:
+        if shape in ("box", "circle"):
+            params = [float(t.text) for t in toks[2:]]
+            matched = map_region(data, shape, params)
+        elif shape == "polygon":
+            raw_poly = " ".join(t.text for t in toks[2:])
+            verts = []
+            for pair in raw_poly.split(";"):
+                pair = pair.strip()
+                if not pair:
+                    continue
+                x_s, y_s = pair.split(",", 1)
+                verts.append((float(x_s.strip()), float(y_s.strip())))
+            matched = map_region(data, "polygon", verts)
+        else:
+            raise QueryError(f'Unknown map_region shape "{shape}"; use box, circle, or polygon', toks[1].pos)
+    except ValueError as exc:
+        raise QueryError(f"map_region: {exc}", stage.pos) from None
+    ctx.ids = [int(i) for i in matched]
+    return f"{shape} matched={len(ctx.ids)}"
+
+
+def s_map_overlay(ctx: Ctx, stage: Stage):
+    """Re-render cached map PNG highlighting one or more @sets or `state:uncategorized` at $0.00 (zero UMAP recompute)."""
+    from constella.viz import map_overlay
+
+    toks = stage.toks()
+    if len(toks) < 2:
+        raise QueryError("map_overlay <map_id> <@set|state:uncategorized> [...]", stage.pos)
+    map_id = toks[0].text
+    row, data = _load_map(ctx, map_id, toks[0].pos)
+    highlights: dict[str, set[str]] = {}
+    for tok in toks[1:]:
+        label = tok.text
+        if label.startswith("@"):
+            rset = _load_set(ctx, label[1:], tok.pos)
+            highlights[label] = {str(i) for i in (rset.item_ids or [])}
+        else:
+            q = _filter(label, tok.pos)
+            where = _conditions(ctx, q, tok.pos)
+            found_ids = list(ctx.session.scalars(select(Item.id).where(*where)))
+            highlights[label] = {str(i) for i in found_ids}
+    maps_dir = get_settings().kosha_trace_dir / "maps"
+    maps_dir.mkdir(parents=True, exist_ok=True)
+    out_path = maps_dir / f"{map_id}_overlay.png"
+    try:
+        map_overlay(data, highlights, out_path, title=f"Overlay on {map_id}: {', '.join(highlights)}")
+    except (ValueError, ImportError) as exc:
+        raise QueryError(f"map_overlay: {exc}", stage.pos) from None
+    row.params = {**(row.params or {}), "overlay_png_path": str(out_path)}
+    ctx.image = base64.b64encode(out_path.read_bytes()).decode()
+    counts = ", ".join(f"{k}={len(v)}" for k, v in highlights.items())
+    ctx.out.append(f"map_overlay {map_id} ($0.00, cached coords): {counts}")
+    return f"overlay {counts}"
+
+
+def s_neighbors(ctx: Ctx, stage: Stage):
+    """Exact 1024-d cosine neighbor folder summary (decoupled from 2-D UMAP): ``@uncat | neighbors [k=5]``."""
+    toks = stage.toks()
+    k = 5
+    for t in toks:
+        m = re.fullmatch(r"k=(\d+)", t.text.lower())
+        if m:
+            k = max(1, int(m.group(1)))
+        elif t.text.isdigit():
+            k = max(1, int(t.text))
+        elif t.text.lower() != "k":
+            raise QueryError("neighbors [k=5]", t.pos)
+    q_ids, q_vecs = _vectors(ctx, ctx.ids)
+    if not q_ids:
+        ctx.out.append("neighbors: no item in set has an embedding")
+        return None
+    # Reference set: all categorized items in the current run
+    cat_rows = ctx.session.execute(text(_FILING_SQL["categories"]), {"ids": list(ctx.session.scalars(
+        select(Item.id).where(Item.user_id == ctx.user_id, Item.is_saved, Item.archived_at.is_(None)))), "run": ctx.run_id}).all()
+    ref_labels: dict[str, list[str]] = {}
+    for item_id, path in cat_rows:
+        ref_labels.setdefault(str(item_id), []).append(path.rstrip("*!"))
+    ref_item_ids = [int(i) for i in ref_labels]
+    r_ids, r_vecs = _vectors(ctx, ref_item_ids)
+    if not r_ids:
+        ctx.out.append("neighbors: no categorized items with embeddings to compare against")
+        return None
+    summary = core.neighbors_summary([str(i) for i in q_ids], q_vecs, [str(i) for i in r_ids], r_vecs, ref_labels, k=k)
+    ctx.out.append(f"neighbors (exact 1024-d cosine, k={k}, items={summary['items']}):")
+    for lbl, count, mean_sim in summary["top_labels"][:20]:
+        ctx.out.append(f"  {lbl}  hits={count}  mean_cos={mean_sim:.3f}")
+    return f"k={k} top={len(summary['top_labels'])}"
+
+
+def s_outliers(ctx: Ctx, stage: Stage):
+    """Exact 1024-d cosine outliers furthest from the set's unit centroid: ``where category:X | outliers [top 20]``."""
+    toks = [t for t in stage.toks() if t.text.lower() != "top"]
+    top = number(toks[0], int, 1) if toks else 20
+    ids, vecs = _vectors(ctx, ctx.ids)
+    if not ids:
+        ctx.out.append("outliers: no item in set has an embedding")
+        return None
+    found = core.cluster_outliers([str(i) for i in ids], vecs, top=top)
+    ctx.ids = [int(i) for i, _ in found]
+    ctx.scores = {int(i): round(sim, 4) for i, sim in found}
+    ctx.out.append(f"outliers (lowest cosine to centroid, top {len(found)}):")
+    for item_id, sim in found:
+        ctx.out.append(f"  id={item_id}  cos={sim:.3f}")
+    return f"top={len(found)}"
 
 
 # --- Rows -------------------------------------------------------------------
@@ -1329,7 +1729,8 @@ STAGES = {
     "where": s_where, "grep": s_grep, "semantic": s_semantic, "hybrid": s_hybrid, "similar": s_similar, "rerank": s_rerank, "sort": s_sort,
     "head": s_head, "tail": s_tail, "skip": s_skip, "sample": s_sample, "jev": s_jev, "score_labels": s_score_labels,
     "union": s_union, "intersect": s_intersect, "except": s_except, "count": s_count, "stats": s_stats, "terms": s_terms,
-    "groups": s_groups, "show": s_show, "explore": s_explore, "as": s_as, "label": s_label, "unlabel": s_unlabel, "facet": s_facet,
+    "groups": s_groups, "neighbors": s_neighbors, "outliers": s_outliers,
+    "show": s_show, "explore": s_explore, "as": s_as, "label": s_label, "unlabel": s_unlabel, "facet": s_facet,
     "unfacet": s_facet, "enrich": s_enrich, "list": s_list,
     "save": s_save, **{name: s_state for name in writes.STATE_WRITES},
 }
@@ -1391,8 +1792,8 @@ def run_query(session: Session, user_id: int, pipeline: str, confirm: str | None
         ctx.run_id = run_id
     stages = ctx.stages = split(pipeline)
     first = stages[0]
-    if first.name not in ("where", "@", "all"):
-        raise QueryError('A pipeline starts with "where <filter>", "@name" or "all"', first.pos)
+    if first.name not in ("where", "@", "all", "group_cards", "map_region", "map_overlay"):
+        raise QueryError('A pipeline starts with "where <filter>", "@name", "all", "group_cards", "map_region", or "map_overlay"', first.pos)
     for stage in stages[1:]:
         if stage.name not in STAGES:
             close = difflib.get_close_matches(stage.name, STAGES, 1)
@@ -1401,13 +1802,34 @@ def run_query(session: Session, user_id: int, pipeline: str, confirm: str | None
     for stage in stages[:-1]:
         if _is_write(stage):
             raise QueryError(f"{stage.name} writes, so it must be the last stage", stage.pos)
+
+    queued_feedback: list[dict] = []
+    if ctx.run is not None:
+        halt, queued_feedback = runs.check_control(session, user_id, ctx.run)
+        if halt:
+            lines = [halt]
+            if queued_feedback:
+                lines.append(f"queued_owner_feedback ({len(queued_feedback)}):")
+                for fb in queued_feedback:
+                    lines.append(f"  id={fb['id']} targets={','.join(fb['targets'])} body={fb['body']!r}")
+            session.commit()
+            return {"text": "\n".join(lines), "n": 0, "stages": [], "spent_usd": 0.0, "rows": [], "set": None,
+                    "confirm": None, "batch_id": None, "image": None}
+
     trace = []
     for n, stage in enumerate(stages):
         entered, started, ctx.usd = len(ctx.ids), time.perf_counter(), 0.0
         if n and not entered and stage.name in WRITE_STAGES and stage.name != "save":
             ctx.out.append(f"{stage.name}: nothing to write, the set is empty")
         if n == 0:
-            note = {"where": lambda: s_where(ctx, stage, source=True), "@": lambda: s_set(ctx, stage), "all": lambda: s_all(ctx, stage)}[stage.name]()
+            note = {
+                "where": lambda: s_where(ctx, stage, source=True),
+                "@": lambda: s_set(ctx, stage),
+                "all": lambda: s_all(ctx, stage),
+                "group_cards": lambda: s_group_cards(ctx, stage),
+                "map_region": lambda: s_map_region(ctx, stage),
+                "map_overlay": lambda: s_map_overlay(ctx, stage),
+            }[stage.name]()
         else:
             try:
                 note = STAGES[stage.name](ctx, stage)
@@ -1429,6 +1851,10 @@ def run_query(session: Session, user_id: int, pipeline: str, confirm: str | None
             break
     if not ctx.out and not ctx.halted:  # no stage asked for anything: a few compact rows
         ctx.out = _lines(_rows(ctx, ctx.ids[:DEFAULT_ROWS], _fields(ctx, [Tok(f, 0) for f in DEFAULT_ROW_FIELDS])))
+    if queued_feedback:
+        ctx.out.append(f"queued_owner_feedback ({len(queued_feedback)}, ack via runs ack_feedback):")
+        for fb in queued_feedback:
+            ctx.out.append(f"  id={fb['id']} targets={','.join(fb['targets'])} body={fb['body']!r}")
     session.commit()
     return {"text": _render(ctx, trace), "n": len(ctx.ids), "stages": trace, "spent_usd": round(ctx.spent, 6),
             "rows": ctx.rows, "set": ctx.saved, "confirm": ctx.confirm_out, "batch_id": ctx.batch_id,

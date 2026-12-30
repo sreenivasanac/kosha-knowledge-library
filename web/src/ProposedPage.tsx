@@ -1,6 +1,6 @@
 /** /proposed: a trial run beside the library as it is now. Approve a category's posts in one press, less the few that do not belong. */
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
-import { useNavigate, useSearch } from '@tanstack/react-router';
+import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, RotateCcw, X } from 'lucide-react';
 import { useRef, useState, type ReactNode } from 'react';
 import { AlertDialogDescription } from '@/components/ui/alert-dialog';
@@ -49,11 +49,16 @@ function Summary({ run, active }: { run: Run; active?: Run }) {
       <div className="min-w-24">
         <dt className="text-sm text-ink-3">Cost</dt>
         <dd className="font-semibold tabular-nums">{usd(run.spend_usd)}</dd>
-        {run.has_trace && <dd>
-          <a href={`/api/runs/${run.id}/trace`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center text-sm text-primary hover:underline max-sm:min-h-11">
-            See each step
-          </a>
-        </dd>}
+        <dd className="flex flex-wrap gap-3">
+          <Link to="/runs/$runId" params={{ runId: String(run.id) }} className="inline-flex items-center text-sm text-primary hover:underline max-sm:min-h-11">
+            Live cockpit
+          </Link>
+          {run.has_trace && (
+            <a href={`/api/runs/${run.id}/trace`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center text-sm text-primary hover:underline max-sm:min-h-11">
+              See each step
+            </a>
+          )}
+        </dd>
       </div>
     </dl>
   );

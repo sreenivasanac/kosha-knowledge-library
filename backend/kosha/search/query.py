@@ -509,6 +509,12 @@ class _Parser:
             return Text("regex", text[1:-1], (), text, pos)
         if text.startswith('"'):
             return self.words(token, text, (), minus)
+        if text.lower() in ("union", "intersect", "except"):
+            raise QueryError(
+                f'"{text}" is a pipeline stage, not a filter operator. Use `| {text.lower()} @set` after `where`, '
+                f'or quote "{text}" to search for the word literally.',
+                pos,
+            )
         match = re.fullmatch(r"(=?)([A-Za-z][A-Za-z-]*):(.*)", text, re.S)
         if match and (not match.group(1) or match.group(2).lower() == "category"):
             return self.qualifier(token, match.group(2).lower(), match.group(3), minus, exact=bool(match.group(1)))

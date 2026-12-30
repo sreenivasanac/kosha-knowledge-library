@@ -502,18 +502,22 @@ async def jobs(action: str = "status") -> str:
 # --- runs -------------------------------------------------------------------
 @mcp.tool(structured_output=False, description="Organization runs. The library the owner sees is one run, the active one. A trial is a copy of its "
                       "categories and facets that you reshape and fill without touching the library; the owner reviews it in the web app. `action`:\n"
-                      "  start     needs `name`, `strategy`; optional `empty` (no categories to begin with), `budget_usd` (default: the per-call "
-                      "budget; never over the owner's maximum, and the reply says what you got). Returns the id to pass as `run` to query and taxonomy\n"
-                      "  status    `run` (default: the active one): coverage (share of saved items in a category), counts, dollars spent, budget\n"
-                      "  close     `run`: you are done and the owner can review it; `discard`: throw it away\n"
-                      "  compare   `runs` [a, b, ...]: the same measures side by side\n"
-                      "  promote   `run`: make it the library, with everything the owner ever filed by hand. Returns a preview and a confirm token: show "
-                      "the owner the numbers, and call again with `confirm` only when they agree\n"
-                      "  rollback  back to the library as it was before the last promote; preview and `confirm` as well\n"
-                      "  undo      `batch`: reverse one write (the batch id a `query` write or `edit_item` returned)\n"
-                      "  list      the active run, the one before it and the open trials; `all`: every run")
+                      "  start        needs `name`, `strategy`; optional `empty`, `budget_usd`, `gated` (true enforces server-side Gate 1-4 approvals & web-only promote)\n"
+                      "  status       `run` (default: active): coverage, counts, spend, budget, control_state, active_gate, and queued owner_feedback\n"
+                      "  open_gate    `run`, `gate` (gate_1|gate_2|gate_3a|gate_3b|gate_4), `summary`: transitions control_state -> awaiting_gate\n"
+                      "  milestone    `run`, `phase`, `summary`, optional `metrics`: appends Executive Narrative milestone & touches last_agent_seen_at\n"
+                      "  ack_feedback `run`, `ids` [int, ...], optional `receipts`: marks queued owner_feedback IDs acknowledged with per-destination receipts\n"
+                      "  close        `run`: you are done and the owner can review it; `discard`: throw it away\n"
+                      "  compare      `runs` [a, b, ...]: the same measures side by side\n"
+                      "  promote      `run`: preview/confirm (refused on gated=true runs; owner promotes in Kosha /proposed)\n"
+                      "  rollback     back to the library as it was before the last promote; preview and `confirm` as well\n"
+                      "  undo         `batch`: reverse one write\n"
+                      "  list         the active run, the one before it and the open trials; `all`: every run")
 async def runs(action: str, run: int | None = None, name: str | None = None, strategy: str | None = None,
-               budget_usd: float | None = None, empty: bool = False, runs: list[int] | None = None, batch: int | None = None,
+               budget_usd: float | None = None, empty: bool = False, gated: bool = False,
+               gate: str | None = None, phase: str | None = None, summary: str | None = None,
+               metrics: dict | None = None, ids: list[int] | None = None, receipts: dict | None = None,
+               runs: list[int] | None = None, batch: int | None = None,
                confirm: str | None = None, discard: bool = False, all: bool = False) -> str:
     def switched(done: str, result: dict) -> str:
         token = result.pop("confirm_token", None)
@@ -523,13 +527,13 @@ async def runs(action: str, run: int | None = None, name: str | None = None, str
         if action == "start":
             if not name or not strategy:
                 raise ValueError("start needs name and strategy")
-            started = organization_runs.start(session, user.id, name, strategy, budget_usd, empty)
-            return f"run={started.id} budget_usd={started.params['budget_usd']}. Pass run={started.id} to query and taxonomy."
+            started = organization_runs.start(session, user.id, name, strategy, budget_usd, empty, gated=gated)
+            return f"run={started.id} budget_usd={started.params['budget_usd']} gated={started.gated}. Pass run={started.id} to query and taxonomy."
         if action == "list":
             rows = organization_runs.listed(session, user.id) if not all else session.scalars(
                 select(OrganizationRun).where(OrganizationRun.user_id == user.id).order_by(OrganizationRun.id.desc())).all()
             return "\n".join(_fmt({k: v for k, v in organization_runs.status(session, user.id, r).items()
-                                   if k in ("run", "name", "strategy", "status", "coverage", "spend_usd")}) for r in rows)
+                                   if k in ("run", "name", "strategy", "status", "control_state", "active_gate", "coverage", "spend_usd")}) for r in rows)
         if action == "compare":
             if not runs or len(runs) < 2:
                 raise ValueError("compare needs runs=[a, b]")
@@ -541,15 +545,39 @@ async def runs(action: str, run: int | None = None, name: str | None = None, str
             return f"undone batch {batch}"
         if action == "rollback":
             return switched("rolled back", organization_runs.rollback(session, user.id, confirm))
-        if action not in ("status", "close", "promote"):
-            raise ValueError("action is one of: start, status, close, compare, promote, rollback, undo, list")
+        if action not in ("status", "close", "promote", "open_gate", "milestone", "ack_feedback"):
+            raise ValueError("action is one of: start, status, open_gate, milestone, ack_feedback, close, compare, promote, rollback, undo, list")
         if run is None and action != "status":
             raise ValueError(f"{action} needs run")
         target = taxonomy.get_run(session, user.id, run)
         if action == "status":
-            return _fmt(organization_runs.status(session, user.id, target))
+            st = organization_runs.status(session, user.id, target)
+            lines = [_fmt(st)]
+            queued = organization_runs.pending_feedback(session, user.id, target.id)
+            if queued:
+                lines.append(f"queued_owner_feedback ({len(queued)}):")
+                for fb in queued:
+                    lines.append(f"  id={fb['id']} targets={','.join(fb['targets'])} body={fb['body']!r}")
+            return "\n".join(lines)
+        if action == "open_gate":
+            if not gate or not summary:
+                raise ValueError("open_gate needs gate and summary")
+            res = organization_runs.open_gate(session, user.id, target, gate, summary)
+            return f"CONTROL: AWAITING_GATE {_fmt(res)}"
+        if action == "milestone":
+            if not phase or not summary:
+                raise ValueError("milestone needs phase and summary")
+            entry = organization_runs.record_milestone(session, user.id, target, phase, summary, metrics=metrics)
+            return f"milestone recorded: {entry['phase']} — {entry['summary']}"
+        if action == "ack_feedback":
+            if not ids:
+                raise ValueError("ack_feedback needs ids")
+            acked = organization_runs.ack_feedback(session, user.id, target, ids, receipts=receipts)
+            return f"acknowledged {len(acked)} feedback row(s): ids={[r['id'] for r in acked]}"
         if action == "close":
             return ("discarded: " if discard else "closed: ") + _fmt(organization_runs.close(session, user.id, target, discard))
+        if target.gated:
+            raise ValueError("Gated runs can only be promoted from an authenticated web session in Kosha /proposed (never via agent bearer token)")
         return switched("promoted", organization_runs.promote(session, user.id, target, confirm))
 
     return await _call(work)

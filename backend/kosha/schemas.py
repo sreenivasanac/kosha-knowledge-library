@@ -366,7 +366,24 @@ class ReviewIn(BaseModel):
 class AnswerIn(BaseModel):
     answer_text: str | None = None
     selected_options: list[str] = []
+    targets: list[Literal["ade_steer", "smriti_memory", "playbook"]] = ["ade_steer"]
     applied_rule: str | None = None
+
+
+class RunControlIn(BaseModel):
+    action: Literal["pause", "resume", "stop"]
+
+
+class GateDecisionIn(BaseModel):
+    decision: Literal["approve", "request_revision"] = "approve"
+    body: str | None = None
+    targets: list[Literal["ade_steer", "smriti_memory", "playbook"]] = ["ade_steer"]
+
+
+class OwnerFeedbackIn(BaseModel):
+    body: str = Field(min_length=1, max_length=8000)
+    targets: list[Literal["ade_steer", "smriti_memory", "playbook"]] = ["ade_steer"]
+    context_ref: dict[str, Any] | None = None
 
 
 # --- Sidebar, stats, settings -------------------------------------------------

@@ -423,9 +423,10 @@ def test_the_servers_x_account_syncs_for_the_admin_only(client_b, user_b, sessio
 # --- The three no-key bugs ----------------------------------------------------
 def test_without_keys_the_answers_are_clean(client, session, user, monkeypatch, tmp_path):
     env = get_settings()
-    for name in ("fastino_api_key", "voyage_api_key", "openai_api_key"):
+    for name in ("fastino_api_key", "typesafe_api_key", "voyage_api_key", "openai_api_key"):
         monkeypatch.setattr(env, name, "")
     monkeypatch.delenv("FASTINO_API_KEY", raising=False)
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
     keys.invalidate()
     client.post("/api/captures", json=envelope("bookmarks_page", bookmarks_page()))
     answer = client.post("/api/query", json={"q": 'all | jev "Is this about treasuries?"'})

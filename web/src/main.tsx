@@ -20,6 +20,7 @@ import { SettingsPage } from './SettingsPage';
 import { Shell } from './Shell';
 import { OrganizePage } from './OrganizePage';
 import { ProposedPage } from './ProposedPage';
+import { RunCockpitPage } from './RunCockpitPage';
 import { TaxonomyPage } from './TaxonomyPage';
 
 /**
@@ -125,6 +126,7 @@ const routeTree = rootRoute.addChildren([
     createRoute({ getParentRoute: () => appRoute, path: '/taxonomy', validateSearch: validateTaxonomySearch, component: () => <TaxonomyPage /> }),
     createRoute({ getParentRoute: () => appRoute, path: '/organize', validateSearch: validateOrganizeSearch, component: () => <OrganizePage /> }),
     createRoute({ getParentRoute: () => appRoute, path: '/proposed', validateSearch: validateProposedSearch, component: () => <ProposedPage /> }),
+    createRoute({ getParentRoute: () => appRoute, path: '/runs/$runId', component: () => <RunCockpitPage /> }),
     createRoute({ getParentRoute: () => appRoute, path: '/settings', validateSearch: (s: Record<string, unknown>) => ({ tab: text(s.tab), q: text(s.q) }), component: SettingsPage }),
   ]),
 ]);

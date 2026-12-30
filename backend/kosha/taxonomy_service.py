@@ -344,6 +344,7 @@ def reconcile(session: Session, loaded: Loaded, ids: Collection[int], held: Mapp
               added: Iterable[core.Assignment] = (), scored: Mapping[str, Mapping[str, float]] | None = None,
               choices: Mapping[str, str] | None = None, hashes: Mapping[str, str] | None = None,
               accept: float = DEFAULT_ACCEPT_CUTOFF, secondary_accept: float = DEFAULT_SECONDARY_ACCEPT_CUTOFF,
+              doubtful_below: float = DEFAULT_DOUBTFUL_BELOW, branch_mass_rollup: bool | None = None,
               ) -> dict[int, core.Assignment]:
     """Work out where each item belongs in this run and write exactly that.
 
@@ -361,7 +362,8 @@ def reconcile(session: Session, loaded: Loaded, ids: Collection[int], held: Mapp
     labels = {i: _resolved(loaded.core, a) for i, a in held.items()}
     decisions = [_as_core(d) for d in _decisions(session, run.user_id, ids) if _known(taxonomy, d)]
     result = core.assign(scored or {}, taxonomy, accept=accept, secondary_accept=secondary_accept if scored is not None else 0.0,
-                         facet_accept=accept, doubtful_below=DEFAULT_DOUBTFUL_BELOW, human_decisions=decisions,
+                         facet_accept=accept, doubtful_below=doubtful_below, branch_mass_rollup=branch_mass_rollup,
+                         human_decisions=decisions,
                          agent_proposals=[*added, *(map(_accepted, labels.values()) if scored is not None else labels.values())],
                          choice_selections=choices, classification_hashes=hashes, top_near_misses=TOP_NEAR_MISSES)
     if scored is not None:

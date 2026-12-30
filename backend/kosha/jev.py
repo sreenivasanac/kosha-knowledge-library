@@ -293,13 +293,20 @@ def ask(session: Session, user_id: int, pairs: list, operation: str, run: Organi
 
 
 def score(session: Session, user_id: int, items: list[ScoredItem], taxonomy, operation: str, *, kind: str = "noul",
-          shortlist: dict | None = None, run: OrganizationRun | None = None, client=None, expected: Estimate | None = None) -> tuple[cj.ScoreRun, Spend]:
-    """One scoring round against the taxonomy (constella's `score_items`), paid for the same way."""
+          shortlist: dict | None = None, routing: str | None = None, run: OrganizationRun | None = None,
+          client=None, expected: Estimate | None = None) -> tuple[cj.ScoreRun, Spend]:
+    """One scoring round against the taxonomy (constella's `score_items`, `score_coarse_to_fine`, or `score_hybrid`)."""
     client = client or get_client()
     expected = expected or estimate_score(user_id, items, taxonomy, kind=kind, shortlist=shortlist, client=client)
 
     def call():
-        result = cj.score_items(client, items, taxonomy, shortlist=shortlist, kind=kind, cache=PostgresScoreCache(user_id))
+        cache = PostgresScoreCache(user_id)
+        if routing == "coarse_to_fine":
+            result = cj.score_coarse_to_fine(client, items, taxonomy, step2_kind=kind, cache=cache)
+        elif routing == "hybrid":
+            result = cj.score_hybrid(client, items, taxonomy, shortlist=shortlist, cache=cache)
+        else:
+            result = cj.score_items(client, items, taxonomy, shortlist=shortlist, kind=kind, cache=cache)
         return result, result.spend
 
     return pay(session, user_id, operation, client, expected.usd, expected.uncached_usd, call, run)

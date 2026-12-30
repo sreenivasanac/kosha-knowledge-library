@@ -1,7 +1,7 @@
 /** /organize: what an organizing agent needs to know from you, one question at a time. */
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -16,7 +16,7 @@ import { shortDate } from './format';
 import { Avatar } from './ItemCard';
 import { formatKeys } from './keymap';
 import { PageHeader } from './PageHeader';
-import { questionsQuery, type Question, type QuestionList, type QuestionStatus } from './taxonomy';
+import { questionsQuery, type FeedbackTarget, type Question, type QuestionList, type QuestionStatus } from './taxonomy';
 import { CopyRow, ErrorNote, Hint, IS_MAC, useBindings, usePageHandlers } from './ui';
 import { toast } from './store';
 import { mergeSitting, nextOpen } from './wizard';
@@ -48,23 +48,37 @@ function Samples({ items, onOpen }: { items: Item[]; onOpen: (id: number) => voi
 /** The keys that pick an option; the same three that file a post. */
 const OPTION_KEYS = ['item.file1', 'item.file2', 'item.file3'];
 /** What was ticked and typed but not sent, by question: looking at another question must not lose it. */
-const drafts = new Map<number, { picked: string[]; text: string }>();
+const drafts = new Map<number, { picked: string[]; text: string; targets: FeedbackTarget[] }>();
+
+const ORGANIZE_CHIPS: { id: FeedbackTarget; label: string }[] = [
+  { id: 'ade_steer', label: 'This run' },
+  { id: 'smriti_memory', label: 'smriti-memory' },
+  { id: 'playbook', label: 'PLAYBOOK.md proposal' },
+];
 
 function AnswerForm({ q, onDone, keys }: { q: Question; onDone: (answered: Question) => void; keys?: Record<string, () => void> }) {
   const client = useQueryClient();
   const bindings = useBindings();
-  const saved = { picked: q.selected_options, text: q.answer_text ?? '' };
+  const saved = { picked: q.selected_options, text: q.answer_text ?? '', targets: (q.targets?.length ? q.targets : ['ade_steer']) as FeedbackTarget[] };
   const [draft, setDraft] = useState(() => drafts.get(q.id) ?? saved);
-  const { picked, text } = draft;
+  const { picked, text, targets } = draft;
   const edit = (patch: Partial<typeof draft>) => {
     const next = { ...draft, ...patch };
     drafts.set(q.id, next);
     setDraft(next);
   };
   const toggle = (label: string) => edit({ picked: picked.includes(label) ? picked.filter((p) => p !== label) : q.kind === 'single' ? [label] : [...picked, label] });
+  const toggleTarget = (t: FeedbackTarget) => {
+    const next = targets.includes(t) ? targets.filter((x) => x !== t) : [...targets, t];
+    edit({ targets: next.length ? next : ['ade_steer'] });
+  };
 
   const send = useMutation({
-    mutationFn: (what: 'answer' | 'skip') => api<Question>(`/api/intent/questions/${q.id}/${what}`, { method: 'POST', body: what === 'answer' ? { selected_options: picked, answer_text: text.trim() } : undefined }),
+    mutationFn: (what: 'answer' | 'skip') =>
+      api<Question>(`/api/intent/questions/${q.id}/${what}`, {
+        method: 'POST',
+        body: what === 'answer' ? { selected_options: picked, answer_text: text.trim(), targets } : undefined,
+      }),
     onSuccess: (answered, what) => {
       drafts.delete(q.id);
       toast(what === 'answer' ? 'Answer saved' : 'Skipped. It waits under Skipped.');
@@ -119,9 +133,31 @@ function AnswerForm({ q, onDone, keys }: { q: Question; onDone: (answered: Quest
         </fieldset>
       )}
       <label className="grid gap-1 text-sm">
-        <span className="font-medium">{q.kind === 'text' ? 'Your answer' : 'Add a note, or answer in your own words'}</span>
-        <Textarea rows={q.kind === 'text' ? 4 : 2} className="w-full" value={text} onChange={(e) => edit({ text: e.target.value })} disabled={send.isPending} />
+        <span className="font-medium">{q.kind === 'text' ? 'Your answer' : 'Your thinking / nuance (dictation-friendly)'}</span>
+        <Textarea rows={q.kind === 'text' ? 4 : 3} className="w-full" value={text} onChange={(e) => edit({ text: e.target.value })} disabled={send.isPending} />
       </label>
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Destination chips">
+        <span className="text-xs text-ink-3">Apply to:</span>
+        {ORGANIZE_CHIPS.map((c) => {
+          const on = targets.includes(c.id);
+          return (
+            <button
+              key={c.id}
+              type="button"
+              disabled={send.isPending}
+              aria-pressed={on}
+              onClick={() => toggleTarget(c.id)}
+              className={cn(
+                'min-h-[36px] rounded-full border px-2.5 py-0.5 text-xs font-medium max-sm:min-h-[44px]',
+                on ? 'border-primary bg-accent text-primary' : 'border-line bg-surface text-ink-2 hover:border-ink-3',
+              )}
+            >
+              {on && <Check size={11} className="mr-1 inline" aria-hidden />}
+              {c.label}
+            </button>
+          );
+        })}
+      </div>
       {send.error && <ErrorNote error={send.error} />}
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" className="h-9 max-sm:h-11 max-sm:flex-1" disabled={!ready}>
